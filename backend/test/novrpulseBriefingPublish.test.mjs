@@ -540,6 +540,54 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     assert.equal(payload.articles, undefined, 'no article pass on a test send');
     assert.equal(touched, false);
   });
+
+  // PRODUCTION PATH: with NO deps seam the article pass is scheduled with
+  // `setImmediate` and the handler returns immediately without the article result.
+  test('without a deps seam the pass is scheduled (articlePass: "scheduled") and not awaited', async () => {
+    const store = eventStore();
+    stubFetch(stubCampaign);
+
+    // Capture the scheduled callback instead of running it, so the test asserts
+    // the response shape deterministically and that scheduling was invoked. The
+    // response must NOT contain the article result (the pass has not run yet).
+    const realSetImmediate = globalThis.setImmediate;
+    const scheduled = [];
+    globalThis.setImmediate = (fn) => { scheduled.push(fn); return scheduled.length; };
+    let response;
+    try {
+      response = await withPrisma(store, () =>
+        call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+      );
+    } finally {
+      globalThis.setImmediate = realSetImmediate;
+    }
+
+    const { statusCode, payload } = response;
+    assert.equal(statusCode, 200);
+    assert.equal(payload.sent, true);
+    assert.equal(payload.articlePass, 'scheduled', 'production reports the pass as scheduled');
+    assert.equal(payload.articles, undefined, 'the article result is not in the response');
+    assert.equal(payload.articleSummary, undefined, 'no summary in the response');
+    // Scheduling was invoked exactly once with a function.
+    assert.equal(scheduled.length, 1);
+    assert.equal(typeof scheduled[0], 'function');
+    // The email still went out and the briefing is marked published regardless.
+    assert.ok(calls.some((c) => c.path === '/campaigns/cmp-art/send'), 'the email was still sent');
+    assert.equal(store.briefings[0].status, 'published');
+
+    // Running the scheduled pass must never throw: a background failure is caught
+    // and logged. With no seam the default deps use the real Prisma
+    // `npEvent.findFirst`; stub it so the pass runs deterministically (each story
+    // is "not eligible" → skipped) and resolves without touching a database.
+    const realNpEvent = prisma.npEvent;
+    prisma.npEvent = { findFirst: async () => null };
+    try {
+      await assert.doesNotReject(async () => scheduled[0]());
+    } finally {
+      if (realNpEvent === undefined) delete prisma.npEvent;
+      else prisma.npEvent = realNpEvent;
+    }
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

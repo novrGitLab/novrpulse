@@ -14,6 +14,7 @@ import * as plunk from '../services/plunkService.js';
 import { config } from '../config/env.js';
 import { eligibility } from '../services/publicNews.js';
 import { generateArticle, reviewRecord, saveArticle } from '../services/articleReview.js';
+import logger from '../utils/logger.js';
 
 /**
  * Daily Briefing Desk.
@@ -644,13 +645,25 @@ async function recordPublication(briefingId, { kind, html, segments, recipientSu
  *     every attached publish item.
  *  5. Failures are honest: a Plunk error becomes a 502 carrying the provider
  *     message, and the briefing is NOT marked published.
- *  6. Option A (owner 2026-12-01): AFTER a successful production send, expand
- *     each distinct story event into a FULL web article and publish it to the
- *     site (reusing the article system + its copyright/eligibility guards). This
- *     pass never throws: each story is isolated, and the response carries
- *     `articles: [{ eventId, status: 'published'|'skipped'|'failed', reason? }]`
- *     plus `articleSummary: { published, skipped, failed }`. The email send does
- *     NOT depend on it.
+ *  6. Option A (owner 2026-12-01, made async 2026-12-01): AFTER a successful
+ *     production send, expand each distinct story event into a FULL web article
+ *     and publish it to the site (reusing the article system + its
+ *     copyright/eligibility guards). The email is sent and committed FIRST and is
+ *     never blocked by this pass; the pass itself never throws (each story is
+ *     isolated). Production runs the pass in the BACKGROUND — the HTTP response
+ *     returns immediately with `articlePass: 'scheduled'` (no `articles` /
+ *     `articleSummary`) and the pass runs after the response via `setImmediate`.
+ *     Success/failure is logged. See `autoPublishBriefingArticles` for the results.
+ *
+ * TEST SEAM (sync-in-tests / async-in-prod): tests inject `req.briefingArticleDeps`
+ * to drive the pass deterministically. When that seam is present the pass is
+ * AWAITED inline and the response carries `articlePass: 'completed'` plus
+ * `articles`/`articleSummary` (back-compat). When it is absent (production) the
+ * pass is scheduled with `setImmediate` and the response is `articlePass:
+ * 'scheduled'`. This keeps the tests deterministic while production stays async.
+ *
+ * NOTE: scheduling is in-process only (no queue). This is a single-instance
+ * assumption: a scheduled pass is lost if the process restarts before it runs.
  */
 export async function publishBriefing(req, res) {
   const value = await validate(publishBriefingSchema, req.body);
@@ -774,20 +787,32 @@ export async function publishBriefing(req, res) {
   // story into a full web article on the site (Option A, owner 2026-12-01). This
   // is deliberately AFTER — and independent of — the send: it never throws and a
   // failed article never unmarks or blocks the email publish.
-  const { articles, summary: articleSummary } = await autoPublishBriefingArticles(
-    briefing,
-    req.user?.id ?? null,
-    req.briefingArticleDeps, // test-only injection seam; undefined in production.
-  );
-
-  return res.json({
+  const actorId = req.user?.id ?? null;
+  const base = {
     sent: true,
     segments: configured,
     publicationId: publication.id,
     publishedAt: now.toISOString(),
-    articles,
-    articleSummary,
-  });
+  };
+
+  // TEST SEAM (sync-in-tests / async-in-prod): when `req.briefingArticleDeps` is
+  // injected (tests only) the pass runs inline and deterministically, and the
+  // response carries the results for assertions + back-compat. Production passes
+  // NO seam, so the pass is scheduled with `setImmediate` and the response returns
+  // immediately with `articlePass: 'scheduled'`. In-process only, no queue: a
+  // scheduled pass is lost on restart (acceptable single-instance tradeoff).
+  if (req.briefingArticleDeps) {
+    const { articles, summary } = await autoPublishBriefingArticles(briefing, actorId, req.briefingArticleDeps);
+    return res.json({ ...base, articlePass: 'completed', articles, articleSummary: summary });
+  }
+
+  const run = () =>
+    autoPublishBriefingArticles(briefing, actorId)
+      .then(({ summary }) => logger.info({ briefingId: briefing.id, ...summary }, 'briefing articles published'))
+      .catch((err) => logger.error({ briefingId: briefing.id, err: err?.message }, 'briefing article pass failed'));
+  setImmediate(run);
+
+  return res.json({ ...base, articlePass: 'scheduled' });
 }
 
 /**

@@ -142,11 +142,15 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 The briefing has been sent to {selectedSegmentName}.
               </p>
-              {result.articleSummary && (
+              {result.articleSummary ? (
                 <p className="mt-1 pl-6 text-[12.5px] text-muted-foreground">
                   Full articles on the website: {result.articleSummary.published} published
                   {result.articleSummary.skipped > 0 && `, ${result.articleSummary.skipped} skipped`}
                   {result.articleSummary.failed > 0 && `, ${result.articleSummary.failed} failed`}.
+                </p>
+              ) : (
+                <p className="mt-1 pl-6 text-[12.5px] text-muted-foreground">
+                  Full articles are being published to the website in the background.
                 </p>
               )}
             </div>
