@@ -1,6 +1,7 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { pillarLabel } from '../src/services/novrpulse/pillars.js';
+import { publicOrigin } from '../src/services/publicNews.js';
 
 import { prisma } from '../src/utils/prisma.js';
 import { previewBriefing } from '../src/controllers/briefingController.js';
@@ -218,6 +219,42 @@ describe('briefing preview: parsing', () => {
     assert.equal(groups.get(8).length, 1);
   });
 
+  test('a story with a linked event links to OUR site article and a short teaser', () => {
+    // buildStory: the site link + "Read the full story on NovrPulse" label win.
+    const withEvent = buildStory({
+      position: 0,
+      publishItem: {
+        functionId: 7,
+        body: 'Site headline\n\nWHAT HAPPENED\nFirst sentence. Second sentence. Third sentence that must not appear.',
+        event: {
+          id: 'evt-123',
+          title: 'Event headline',
+          canonicalUrl: 'https://publisher.example/story',
+          sources: [{ rawDocument: { source: { name: 'Reuters' } } }],
+        },
+      },
+    });
+    assert.equal(withEvent.sourceUrl, publicOrigin + '/news/evt-123', 'the link is OUR article, not the publisher');
+    assert.equal(withEvent.source, 'Read the full story on NovrPulse');
+    assert.ok(withEvent.teaser.startsWith('First sentence.'), 'the teaser leads the email');
+    assert.ok(withEvent.teaser.length <= 241, 'the teaser is short');
+
+    // The rendered email carries the site link + the read-more label, and the
+    // short teaser rather than the whole composed body.
+    const html = renderBriefingPreview({
+      date: '19 November 2026',
+      preheader: '',
+      groups: groupStories([
+        { functionId: 7, items: [{ position: 0, publishItem: { functionId: 7, body: withEvent.body, event: withEvent.event } }] },
+      ]),
+      unsubscribeUrl: '{{unsubscribeUrl}}',
+    });
+    assert.ok(html.includes(publicOrigin + '/news/evt-123'), 'the email links to the site article');
+    assert.ok(html.includes('Read the full story on NovrPulse'), 'the read-more label is present');
+    assert.ok(html.includes('First sentence.'), 'the teaser is rendered');
+    assert.ok(!html.includes('Third sentence that must not appear'), 'the full body is not in the email');
+  });
+
   test('derives source/sourceUrl from the linked event, else NovrPulse', () => {
     const withEvent = buildStory({
       position: 0,
@@ -254,7 +291,7 @@ describe('briefing preview: parsing', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('briefing preview: token mapping', () => {
-  test('fn 8 → the lead block tokens carry the deep slots', () => {
+  test('fn 8 → the email shows a SHORT teaser under the fn 8 pillar header', () => {
     const sections = [
       { functionId: 8, position: 8, items: [{ position: 0, publishItem: { functionId: 8, body: LEAD_BODY, event: null } }] },
     ];
@@ -269,12 +306,11 @@ describe('briefing preview: token mapping', () => {
       'no raw tokens remain (except the unsubscribe passthrough)',
     );
     assert.ok(html.includes(pillarLabel(8)), 'the fn 8 pillar header is used');
-    assert.ok(html.includes('Who is affected'), 'affected readers have a section');
-    assert.ok(html.includes('Why It Matters'), 'why it matters callout present');
-    assert.ok(html.includes('About four in five banks'), 'lead summary is present');
-    assert.ok(html.includes('Network reliability is a pressure point'), 'lead impact is present');
-    assert.ok(html.includes('Banks, insurers, payment firms'), 'lead affected is present');
-    // The old editorial headers are gone.
+    assert.ok(html.includes('Banks face automated threat containment gap'), 'the headline is present');
+    assert.ok(html.includes('About four in five banks'), 'the lead summary teaser is present');
+    // The email is a SHORT teaser: the full deep-slot prose lives on the web article.
+    assert.ok(!html.includes('Who is affected'), 'no full AFFECTED slot label in the email');
+    assert.ok(!html.includes('Network reliability is a pressure point'), 'no full IMPACT prose in the email');
     assert.ok(!html.includes('Cybersecurity News of the Day'), 'no editorial lead header');
   });
 

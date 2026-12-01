@@ -185,14 +185,47 @@ function slotValue(slots, label) {
 }
 
 /**
+ * A SHORT teaser for the email body: the first one or two sentences of the
+ * composed item copy, trimmed to a readable length. The email leads with this
+ * and links to the full story on our own site — the full slot prose stays on
+ * the web article, not in the inbox.
+ *
+ * @param {string} text
+ * @param {number} [maxChars]
+ * @returns {string}
+ */
+export function buildTeaser(text, maxChars = 240) {
+  const flat = collapseWhitespace(text);
+  if (!flat) return '';
+  // Take the first one or two complete sentences, keeping their spacing.
+  const sentences = flat.split(/(?<=[.!?])\s+/).filter(Boolean);
+  let teaser = sentences[0] ?? flat;
+  if (sentences[1] && (teaser + ' ' + sentences[1]).length <= maxChars) {
+    teaser = teaser + ' ' + sentences[1];
+  }
+  if (teaser.length > maxChars) {
+    const cut = teaser.slice(0, maxChars);
+    const lastSpace = cut.lastIndexOf(' ');
+    teaser = (lastSpace > 40 ? cut.slice(0, lastSpace) : cut).trimEnd() + '…';
+  }
+  return teaser;
+}
+
+/**
  * Derive a story's display fields from a briefing section item (any pillar).
  *
  *  - Headline uses the edited copy, with the linked title as a fallback.
- *  - source: the linked event's source name, else 'NovrPulse'.
- *  - sourceUrl: the linked event's canonical URL, else ''.
+ *  - When the item has a LINKED EVENT, the story links to OUR full article on the
+ *    public site (`{publicOrigin}/news/{eventId}`) and is labelled "Read the full
+ *    story on NovrPulse" — the email prefers our article over the publisher URL.
+ *  - Otherwise a `Reference:`/`Full story:` URL in the body is used; failing that
+ *    the linked event's canonical URL, else ''.
+ *  - `source` is the linked event's source name, else 'NovrPulse'.
+ *  - `teaser` is the short first one-to-two sentences for the email body; the
+ *    full `body` is retained for the web article render.
  *
  * @param {object} link  A briefing section item with an included `publishItem`.
- * @returns {{functionId:number, headline:string,source:string,sourceUrl:string,slots:Record<string,string>,body:string}|null}
+ * @returns {{functionId:number, headline:string,source:string,sourceUrl:string,teaser:string,slots:Record<string,string>,body:string}|null}
  */
 export function buildStory(link) {
   const item = link?.publishItem;
@@ -208,7 +241,11 @@ export function buildStory(link) {
   const copy = reference ? body.slice(0, referenceLine.index).trimEnd() : body;
   const parsed = parseComposedBody(copy, functionId);
   const headline = parsed.headline || collapseWhitespace(event?.title) || 'Untitled';
-  const sourceUrl = reference || event?.canonicalUrl || '';
+
+  // Prefer OUR published article when the item links to a real event. The article
+  // pass at send time publishes exactly `{publicOrigin}/news/{eventId}`.
+  const siteUrl = event?.id ? publicOrigin + '/news/' + encodeURIComponent(event.id) : '';
+  const sourceUrl = siteUrl || reference || event?.canonicalUrl || '';
   const pulseStory = sourceUrl.startsWith(publicOrigin + '/news/');
 
   return {
@@ -218,6 +255,7 @@ export function buildStory(link) {
       ? 'Read the full story on NovrPulse'
       : sourceName || (reference ? new URL(reference).hostname : 'NovrPulse'),
     sourceUrl: safeUrl(sourceUrl) || '',
+    teaser: buildTeaser(parsed.slots.SUMMARY || parsed.slots['WHAT HAPPENED'] || copy),
     photos: displayPhotos(link),
     imageUrl: mediaUrl(link.imageUrl),
     imageAlt: link.imageAlt || '',
@@ -536,11 +574,13 @@ export function buildTokenMap(vm) {
     if (!stories.length) continue;
     const heading=escapeHtml(pillarLabel(id));
     const blocks=stories.map(story=>{
-      const lines=String(story.body || '').trim().split(/\r?\n/);
-      if(lines[0]?.trim()===story.headline)lines.shift();
-      const slotTitles={SUMMARY:'Summary',IMPACT:'Impact','WHY IT MATTERS':'Why It Matters','KEY DETAILS':'Key Details',AFFECTED:'Who is affected','WHAT HAPPENED':'What happened',SOURCE:'Source'};
-      const structured=Object.entries(story.slots).filter(([label,value])=>value && label !== story.headline);
-      const paragraphs=structured.length ? structured.map(([name,value])=>'<p style="font:16px/1.6 Georgia,serif"><strong>'+escapeHtml(slotTitles[name] || name[0]+name.slice(1).toLowerCase())+'</strong><br>'+escapeHtml(value)+'</p>').join('') : lines.join('\n').trim().split(/\n\s*\n/).filter(Boolean).map(p=>'<p style="font:16px/1.6 Georgia,serif;margin:12px 0">'+escapeHtml(p).replaceAll('\n','<br>')+'</p>').join('');
+      // SHORT teaser for the email: the full slot prose lives on the web article
+      // (auto-published at send time). Fall back to the first paragraph of the
+      // body when a teaser could not be derived.
+      const teaser = story.teaser || String(story.body || '').trim().split(/\n\s*\n/)[0] || '';
+      const paragraphs = teaser
+        ? '<p style="font:16px/1.6 Georgia,serif;margin:12px 0">'+escapeHtml(teaser)+'</p>'
+        : '';
       const photo = (story.photos || [])
         .map((image) => {
           const credit = image.page
@@ -557,7 +597,13 @@ export function buildTokenMap(vm) {
         })
         .join('');
       const link=safeUrl(story.sourceUrl);
-      return '<h3 style="font: bold 25px/1.15 Georgia,serif;margin:12px 0">'+escapeHtml(story.headline)+'</h3>'+photo+paragraphs+(link?'<p><a style="color:#4353a3" href="'+escapeHtml(link)+'">'+escapeHtml(story.source)+'</a></p>':'');
+      // The per-story "read more" link. When the story has a linked event this is
+      // OUR article (`{publicOrigin}/news/{id}`) labelled "Read the full story on
+      // NovrPulse"; otherwise the publisher/source URL.
+      const readMore = link
+        ? '<p><a style="color:#4353a3" href="'+escapeHtml(link)+'">'+escapeHtml(story.source)+'</a></p>'
+        : '';
+      return '<h3 style="font: bold 25px/1.15 Georgia,serif;margin:12px 0">'+escapeHtml(story.headline)+'</h3>'+photo+paragraphs+readMore;
     });
     edition.push('<tr><td style="padding:22px;border-top:1px solid #cfcac1"><h2 style="font: bold 13px Arial;color:#632d8a;margin:0">'+heading+'</h2>'+blocks.join('')+'</td></tr>');
   }
@@ -626,6 +672,7 @@ export default {
   formatBriefingDate,
   parseComposedBody,
   buildStory,
+  buildTeaser,
   groupStories,
   selectStories,
   buildTokenMap,
