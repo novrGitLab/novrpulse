@@ -375,6 +375,174 @@ describe('briefing publish: production send', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 3b. Option A: auto-publish each story's full article at send (owner 2026-12-01).
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A section with one publish item linked to a real event id. */
+function sectionWithEvent({ functionId, eventId }) {
+  return {
+    section: { id: `sec-${functionId}`, briefingId: 'br-1', functionId, position: functionId, state: 'ready', note: null },
+    item: { id: `si-${functionId}`, sectionId: `sec-${functionId}`, publishItemId: `pi-${functionId}`, position: 0 },
+    publish: {
+      id: `pi-${functionId}`,
+      functionId,
+      contentType: 'briefing',
+      body: `Head ${functionId}\n\nSUMMARY\nSomething happened on ${eventId}.`,
+      tier: 'public',
+      event: { id: eventId, cyberRegion: 'NG' },
+    },
+  };
+}
+
+/** A store whose stories each link to a distinct event. */
+function eventStore() {
+  const s8 = sectionWithEvent({ functionId: 8, eventId: 'ev-8' });
+  const s7 = sectionWithEvent({ functionId: 7, eventId: 'ev-7' });
+  const manual = sectionWithItem({ functionId: 1, body: 'Manual piece\n\nSUMMARY\nWritten by us.' });
+  return makeStore({
+    briefings: [{ id: 'br-1', briefingDate: new Date('2026-11-25T00:00:00Z'), title: null, status: 'draft', publishedAt: null }],
+    sections: [s8.section, s7.section, manual.section, ...[2,3,4,5,6,9,10].map((functionId) => ({ id: 'empty-' + functionId, briefingId: 'br-1', functionId, position: functionId, state: 'no_updates' }))],
+    sectionItems: [s8.item, s7.item, manual.item],
+    publishItems: [s8.publish, s7.publish, manual.publish],
+  });
+}
+
+function stubCampaign(path) {
+  if (path === '/campaigns') return { id: 'cmp-art' };
+  if (path === '/campaigns/cmp-art/send') return { success: true, data: {} };
+  throw new Error(`unexpected ${path}`);
+}
+
+describe('briefing publish: Option A auto-publishes full articles', () => {
+  test('generates + publishes each linked event, reports a summary, and the send succeeds', async () => {
+    const store = eventStore();
+    stubFetch(stubCampaign);
+    const saved = [];
+    const generated = new Set();
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const deps = {
+      isEligible: async () => true,
+      // Before generation the record has no draft; after generation it does.
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, articleApprovedAt: null, articlePublished: null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async (id, version, article, opts) => { saved.push({ id, version, article, opts }); },
+    };
+
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'user-9' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+
+    assert.equal(statusCode, 200);
+    assert.equal(payload.sent, true);
+    assert.deepEqual(payload.articles, [
+      { eventId: 'ev-7', status: 'published' },
+      { eventId: 'ev-8', status: 'published' },
+    ]);
+    assert.deepEqual(payload.articleSummary, { published: 2, skipped: 0, failed: 0 });
+    // The manually-authored piece (no event) is never an article candidate.
+    assert.equal(payload.articles.some((a) => a.eventId === null || a.eventId === undefined), false);
+    // Both events were published via saveArticle with the authenticated actor,
+    // and only the manuscript fields were passed (no leak of draft metadata).
+    assert.equal(saved.length, 2);
+    assert.deepEqual(saved.map((s) => s.id).sort(), ['ev-7', 'ev-8']);
+    assert.equal(saved.every((s) => s.opts.publishBy === 'user-9'), true);
+    assert.equal(saved.every((s) => s.opts.region === 'NG'), true);
+    assert.deepEqual(Object.keys(saved[0].article).sort(), ['headline', 'sections', 'standfirst']);
+    // The email still went out and the briefing is published.
+    assert.equal(store.briefings[0].status, 'published');
+    assert.ok(calls.some((c) => c.path === '/campaigns/cmp-art/send'));
+  });
+
+  test('an already-published article is left as is (skipped)', async () => {
+    const store = eventStore();
+    stubFetch(stubCampaign);
+    let saves = 0;
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async () => ({ articleVersion: 3, articleDraft: { headline: 'x', standfirst: 'y', sections: [] }, articleApprovedAt: new Date(), articlePublished: { headline: 'x' }, cyberRegion: 'NG' }),
+      generateArticle: async () => { throw new Error('should not generate'); },
+      saveArticle: async () => { saves += 1; },
+    };
+
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+
+    assert.equal(statusCode, 200);
+    assert.deepEqual(payload.articleSummary, { published: 0, skipped: 2, failed: 0 });
+    assert.ok(payload.articles.every((a) => a.status === 'skipped' && a.reason === 'already published'));
+    assert.equal(saves, 0);
+  });
+
+  test('an ineligible event is skipped', async () => {
+    const store = eventStore();
+    stubFetch(stubCampaign);
+    const generated = new Set();
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const deps = {
+      isEligible: async (id) => id === 'ev-8',
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async () => {},
+    };
+
+    const { payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    assert.equal(payload.articleSummary.published, 1);
+    assert.equal(payload.articleSummary.skipped, 1);
+    assert.equal(payload.articles.find((a) => a.eventId === 'ev-7').reason, 'not eligible for an article');
+  });
+
+  test('a generation failure for ONE story does not fail the send and the others are unaffected', async () => {
+    const store = eventStore();
+    stubFetch(stubCampaign);
+    const saved = [];
+    const generated = new Set();
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => {
+        if (id === 'ev-8') throw Object.assign(new Error('The source does not support a complete story.'), { statusCode: 422 });
+        generated.add(id);
+        return { version: 1 };
+      },
+      saveArticle: async (id) => { saved.push(id); },
+    };
+
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+
+    assert.equal(statusCode, 200, 'the send still succeeds');
+    assert.equal(payload.sent, true);
+    assert.deepEqual(payload.articleSummary, { published: 1, skipped: 0, failed: 1 });
+    const failed = payload.articles.find((a) => a.status === 'failed');
+    assert.equal(failed.eventId, 'ev-8');
+    assert.match(failed.reason, /does not support a complete story/);
+    assert.deepEqual(saved, ['ev-7'], 'the other story is still published');
+    // The failure did not unmark the email publish.
+    assert.equal(store.briefings[0].status, 'published');
+    assert.ok(calls.some((c) => c.path === '/campaigns/cmp-art/send'), 'the email was still sent');
+  });
+
+  test('a test send never runs the article pass', async () => {
+    const store = eventStore();
+    stubFetch(() => ({ success: true, data: { emails: [{ email: 'p', status: 'queued' }] } }));
+    let touched = false;
+    const deps = { isEligible: async () => { touched = true; return true; } };
+
+    const { payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', email: 'me@x.io' }, params: { id: 'br-1' }, body: { test: true }, briefingArticleDeps: deps }),
+    );
+    assert.equal(payload.test, true);
+    assert.equal(payload.articles, undefined, 'no article pass on a test send');
+    assert.equal(touched, false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 4. Preview byte-identity — the send uses the SAME renderer as the preview.
 // ─────────────────────────────────────────────────────────────────────────────
 

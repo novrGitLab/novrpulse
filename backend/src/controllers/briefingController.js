@@ -12,6 +12,8 @@ import {
 } from '../services/novrpulse/briefingPreview.js';
 import * as plunk from '../services/plunkService.js';
 import { config } from '../config/env.js';
+import { eligibility } from '../services/publicNews.js';
+import { generateArticle, reviewRecord, saveArticle } from '../services/articleReview.js';
 
 /**
  * Daily Briefing Desk.
@@ -284,10 +286,14 @@ const PREVIEW_ITEM_INCLUDE = {
     include: {
       event: {
         select: {
+          id: true,
           title: true,
           publishedAt: true,
           canonicalUrl: true,
           region: true,
+          // `cyberRegion` is the live classification region; the article pass uses
+          // it as the fallback when the event has no article region / draft region.
+          cyberRegion: true,
           eventType: true,
           sources: {
             orderBy: { extractedAt: 'asc' },
@@ -452,6 +458,106 @@ function briefingItemCount(briefing) {
 }
 
 /**
+ * The distinct npEvent ids referenced by a briefing's section items, in
+ * attachment order. Skipped items are those with no linked event (manually
+ * authored pieces) — those can never be articles.
+ *
+ * @param {object} briefing  A briefing loaded by `loadBriefingForRender`.
+ * @returns {string[]}
+ */
+function briefingEventIds(briefing) {
+  const seen = new Set();
+  for (const section of briefing.sections ?? []) {
+    for (const link of section.items ?? []) {
+      const id = link?.publishItem?.event?.id;
+      if (id) seen.add(id);
+    }
+  }
+  return [...seen];
+}
+
+/**
+ * Option A auto-publish pass (owner decision 2026-12-01).
+ *
+ * After a briefing is emailed, expand each linked story into a FULL web article
+ * and put it on the public site — WITHOUT a separate long-form review. This
+ * REUSES the article system end to end: `generateArticle` (source-backed draft,
+ * copyright-overlap guard + `validateArticle`) and `saveArticle` (sets the
+ * public `articlePublished`/`articleApprovedBy`/`articleRegion`/
+ * `articleApprovedAt` fields the site requires). `eligibility()` (via
+ * `reviewRecord`) remains the gate for which events may be articles at all; it
+ * is never bypassed.
+ *
+ * Robustness: this pass runs AFTER the email has already gone out, so a failure
+ * for ONE story must never fail the send. Every story is isolated in its own
+ * try/catch and the walk always continues; the returned per-story results are
+ * honest (`published` | `skipped` | `failed`) so the desk can see what happened.
+ *
+ * @param {object} briefing  The loaded briefing (sections → items → publishItem → event).
+ * @param {string} actorId   The authenticated user id (`req.user.id`), recorded as publisher.
+ * @param {object} [deps]    Injection seam (tests only): `{ reviewRecord, generateArticle, saveArticle, isEligible }`.
+ * @returns {Promise<{articles: Array<{eventId:string,status:string,reason?:string}>, summary:{published:number,skipped:number,failed:number}}>}
+ */
+async function autoPublishBriefingArticles(briefing, actorId, deps = {}) {
+  const {
+    reviewRecord: readRecord = reviewRecord,
+    generateArticle: generate = generateArticle,
+    saveArticle: save = saveArticle,
+    isEligible = async (id) =>
+      Boolean(await prisma.npEvent.findFirst({ where: { ...eligibility(), id }, select: { id: true } })),
+  } = deps;
+
+  const articles = [];
+  for (const eventId of briefingEventIds(briefing)) {
+    try {
+      // 1. Gate: only events that can be articles at all (cyber, not dismissed,
+      //    published, has an un-denied source). A failure here is a skip.
+      if (!(await isEligible(eventId))) {
+        articles.push({ eventId, status: 'skipped', reason: 'not eligible for an article' });
+        continue;
+      }
+
+      // 2. Already on the public site? Leave it exactly as is.
+      const rec = await readRecord(eventId);
+      if (rec.articleApprovedAt && rec.articlePublished) {
+        articles.push({ eventId, status: 'skipped', reason: 'already published' });
+        continue;
+      }
+
+      // 3. Prepare a source-backed draft: reuse an existing draft, else generate.
+      let version = rec.articleVersion;
+      let draft = rec.articleDraft;
+      if (!draft) {
+        const generated = await generate(eventId, version);
+        version = generated.version;
+        draft = (await readRecord(eventId)).articleDraft;
+      }
+      if (!draft) {
+        articles.push({ eventId, status: 'failed', reason: 'no draft produced' });
+        continue;
+      }
+
+      // 4. Publish: sets articlePublished/articleApprovedBy/articleRegion/
+      //    articleApprovedAt so the site (`visible()`) shows it. `region` is the
+      //    draft's chosen edition, else the event's live cyber region, else World.
+      //    `saveArticle` re-runs `validateArticle` on the manuscript, so pass only
+      //    the manuscript fields (the service re-attaches `sourceUrl`/`sourceName`
+      //    from the stored draft and the chosen `region`) — the same shape the
+      //    article-review UI round-trips.
+      const article = { headline: draft.headline, standfirst: draft.standfirst, sections: draft.sections };
+      const region = draft.region ?? rec.cyberRegion ?? 'GLOBAL';
+      await save(eventId, version, article, { publishBy: actorId, region });
+      articles.push({ eventId, status: 'published' });
+    } catch (error) {
+      articles.push({ eventId, status: 'failed', reason: error?.message || 'article publish failed' });
+    }
+  }
+  const summary = { published: 0, skipped: 0, failed: 0 };
+  for (const a of articles) summary[a.status] += 1;
+  return { articles, summary };
+}
+
+/**
  * POST /api/briefings/:id/preview — render the assembled briefing through the
  * `pulse-daily-brief.html` email template and return the full HTML for the
  * Briefing Desk's sandboxed-iframe preview.
@@ -538,6 +644,13 @@ async function recordPublication(briefingId, { kind, html, segments, recipientSu
  *     every attached publish item.
  *  5. Failures are honest: a Plunk error becomes a 502 carrying the provider
  *     message, and the briefing is NOT marked published.
+ *  6. Option A (owner 2026-12-01): AFTER a successful production send, expand
+ *     each distinct story event into a FULL web article and publish it to the
+ *     site (reusing the article system + its copyright/eligibility guards). This
+ *     pass never throws: each story is isolated, and the response carries
+ *     `articles: [{ eventId, status: 'published'|'skipped'|'failed', reason? }]`
+ *     plus `articleSummary: { published, skipped, failed }`. The email send does
+ *     NOT depend on it.
  */
 export async function publishBriefing(req, res) {
   const value = await validate(publishBriefingSchema, req.body);
@@ -657,11 +770,23 @@ export async function publishBriefing(req, res) {
     ...publishItemIds.map((id) => prisma.publishItem.update({ where: { id }, data: { publishedAt: now } })),
   ]);
 
+  // The email has gone out and the briefing is marked published. NOW expand each
+  // story into a full web article on the site (Option A, owner 2026-12-01). This
+  // is deliberately AFTER — and independent of — the send: it never throws and a
+  // failed article never unmarks or blocks the email publish.
+  const { articles, summary: articleSummary } = await autoPublishBriefingArticles(
+    briefing,
+    req.user?.id ?? null,
+    req.briefingArticleDeps, // test-only injection seam; undefined in production.
+  );
+
   return res.json({
     sent: true,
     segments: configured,
     publicationId: publication.id,
     publishedAt: now.toISOString(),
+    articles,
+    articleSummary,
   });
 }
 

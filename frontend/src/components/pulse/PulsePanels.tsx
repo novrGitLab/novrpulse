@@ -50,6 +50,15 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
     segments.find((s) => s.id === selectedSegmentId)?.name || 'subscribers';
   const hasSegments = segments.length > 0;
 
+  // The number of distinct linked stories that will be auto-published as full
+  // articles on the website at send time (Option A).
+  const articleCount = new Set(
+    (briefing.sections || [])
+      .flatMap((s: any) => s.items || [])
+      .map((i: any) => i?.publishItem?.eventId)
+      .filter(Boolean),
+  ).size;
+
   const onSendTest = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setErrorText(null);
@@ -68,7 +77,11 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
     setResult(null);
     try {
       const res = await publish.mutateAsync({ segments: [selectedSegmentId] });
-      setResult({ kind: 'production', segments: res?.segments ?? [] });
+      setResult({
+        kind: 'production',
+        segments: res?.segments ?? [],
+        articleSummary: res?.articleSummary ?? null,
+      });
       setConfirmOpen(false);
       onPublished?.(res);
       // The briefing's status is now 'published' server-side; refetch the
@@ -124,10 +137,19 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
             </p>
           )}
           {result?.kind === 'production' && (
-            <p role="status" className="flex items-center gap-2 rounded-md bg-success/10 px-3 py-2 text-[13px] text-success">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              The briefing has been sent to {selectedSegmentName}.
-            </p>
+            <div role="status" className="rounded-md bg-success/10 px-3 py-2 text-[13px] text-success">
+              <p className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                The briefing has been sent to {selectedSegmentName}.
+              </p>
+              {result.articleSummary && (
+                <p className="mt-1 pl-6 text-[12.5px] text-muted-foreground">
+                  Full articles on the website: {result.articleSummary.published} published
+                  {result.articleSummary.skipped > 0 && `, ${result.articleSummary.skipped} skipped`}
+                  {result.articleSummary.failed > 0 && `, ${result.articleSummary.failed} failed`}.
+                </p>
+              )}
+            </div>
           )}
           {errorText && (
             <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
@@ -152,7 +174,11 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
           {confirmOpen ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2.5">
               <span className="text-[13px] text-foreground">
-                Send this briefing to {selectedSegmentName}? This emails real subscribers.
+                Send this briefing to {selectedSegmentName}
+                {articleCount > 0
+                  ? ` and publish ${articleCount} full article${articleCount === 1 ? '' : 's'} to the website`
+                  : ' and publish its stories to the website'}
+                ? This emails real subscribers.
               </span>
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setConfirmOpen(false)} disabled={publish.isPending}>
