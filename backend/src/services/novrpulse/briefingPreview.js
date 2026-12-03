@@ -215,9 +215,19 @@ export function buildTeaser(text, maxChars = 240) {
  * Derive a story's display fields from a briefing section item (any pillar).
  *
  *  - Headline uses the edited copy, with the linked title as a fallback.
- *  - When the item has a LINKED EVENT, the story links to OUR full article on the
- *    public site (`{publicOrigin}/news/{eventId}`) and is labelled "Read the full
+ *  - When the item has a LINKED EVENT, the story can link to OUR full article on
+ *    the public site (`{publicOrigin}/news/{eventId}`), labelled "Read the full
  *    story on NovrPulse" — the email prefers our article over the publisher URL.
+ *    `opts.publishedEventIds` tells the renderer which events actually have a live
+ *    article on the site (from the auto-publish pass): a `Set` means only ids in
+ *    the set qualify; `undefined` (the preview endpoint / direct unit calls) means
+ *    no publish information is available and the site link is shown whenever the
+ *    event id exists (the pre-fix behaviour, kept for back-compat and preview
+ *    byte-parity).
+ *  - The PUBLISHER link is ALWAYS derived independently (`publisherUrl` /
+ *    `publisherSource`), so the email can show BOTH the NovrPulse article link and
+ *    the original source. When our article is not live, the primary `sourceUrl`
+ *    falls back to the publisher so no dead `/news/` link is emitted.
  *  - Otherwise a `Reference:`/`Full story:` URL in the body is used; failing that
  *    the linked event's canonical URL, else ''.
  *  - `source` is the linked event's source name, else 'NovrPulse'.
@@ -225,9 +235,10 @@ export function buildTeaser(text, maxChars = 240) {
  *    full `body` is retained for the web article render.
  *
  * @param {object} link  A briefing section item with an included `publishItem`.
- * @returns {{functionId:number, headline:string,source:string,sourceUrl:string,teaser:string,slots:Record<string,string>,body:string}|null}
+ * @param {{publishedEventIds?: Set<string>}} [opts]
+ * @returns {{functionId:number, headline:string,source:string,sourceUrl:string,siteUrl:string,sitePublished:(boolean|undefined),publisherUrl:string,publisherSource:string,teaser:string,slots:Record<string,string>,body:string}|null}
  */
-export function buildStory(link) {
+export function buildStory(link, opts = {}) {
   const item = link?.publishItem;
   const body = typeof item?.body === 'string' ? item.body : '';
   if (!body.trim()) return null;
@@ -242,19 +253,34 @@ export function buildStory(link) {
   const parsed = parseComposedBody(copy, functionId);
   const headline = parsed.headline || collapseWhitespace(event?.title) || 'Untitled';
 
-  // Prefer OUR published article when the item links to a real event. The article
-  // pass at send time publishes exactly `{publicOrigin}/news/{eventId}`.
+  // OUR article URL, only meaningful when the item links to a real event.
   const siteUrl = event?.id ? publicOrigin + '/news/' + encodeURIComponent(event.id) : '';
-  const sourceUrl = siteUrl || reference || event?.canonicalUrl || '';
-  const pulseStory = sourceUrl.startsWith(publicOrigin + '/news/');
+  // The original publisher/source URL: an explicit Reference/Full story line wins,
+  // else the event's canonical URL.
+  const publisherUrl = reference || safeUrl(event?.canonicalUrl) || '';
+  const publisherSource = sourceName || (reference ? new URL(reference).hostname : 'NovrPulse');
+
+  // Is OUR article live on the site? `publishedEventIds === undefined` means the
+  // caller has no publish info (preview / direct calls) → show the site link when
+  // the event id exists, preserving the pre-fix behaviour.
+  const sitePublished =
+    opts.publishedEventIds === undefined
+      ? undefined
+      : Boolean(event?.id && opts.publishedEventIds.has(event.id));
+  const showSiteLink = Boolean(siteUrl) && sitePublished !== false;
+
+  const sourceUrl = showSiteLink ? siteUrl : publisherUrl;
 
   return {
     functionId,
     headline,
-    source: pulseStory
-      ? 'Read the full story on NovrPulse'
-      : sourceName || (reference ? new URL(reference).hostname : 'NovrPulse'),
+    source: showSiteLink ? 'Read the full story on NovrPulse' : publisherSource,
     sourceUrl: safeUrl(sourceUrl) || '',
+    // Both links, explicitly, so the renderer can show our article AND the source.
+    siteUrl: safeUrl(siteUrl) || '',
+    sitePublished,
+    publisherUrl: safeUrl(publisherUrl) || '',
+    publisherSource,
     teaser: buildTeaser(parsed.slots.SUMMARY || parsed.slots['WHAT HAPPENED'] || copy),
     photos: displayPhotos(link),
     imageUrl: mediaUrl(link.imageUrl),
@@ -272,14 +298,15 @@ export function buildStory(link) {
  * and mapped through `buildStory` (empty bodies skipped).
  *
  * @param {Array<object>} sections
+ * @param {{publishedEventIds?: Set<string>}} [opts]  Passed through to `buildStory`.
  * @returns {Map<number, Array<object>>}
  */
-export function groupStories(sections) {
+export function groupStories(sections, opts = {}) {
   const byFunction = new Map();
   for (const s of sections ?? []) {
     const items = [...(s.items ?? [])]
       .sort((a, b) => a.position - b.position)
-      .map(buildStory)
+      .map((link) => buildStory(link, opts))
       .filter(Boolean);
     if (items.length) byFunction.set(s.functionId, items);
   }
@@ -323,13 +350,7 @@ function leadSectionHtml(story) {
 
   const parts = [sectionHeader(8)];
   parts.push(`<p style="margin:16px 0 6px;font-size:18px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`);
-  if (story.sourceName || story.sourceUrl) {
-    const label = escapeHtml(story.source || 'source');
-    const link = story.sourceUrl
-      ? `<a href="${escapeHtml(story.sourceUrl)}" style="color:#8E9AD3;text-decoration:none;">${label}</a>`
-      : label;
-    parts.push(`<p style="margin:0 0 6px;font-size:12px;color:#6B76A3;">${link}</p>`);
-  }
+  parts.push(storyLinksHtml(story));
   if (summary) {
     parts.push(`<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;"><strong style="color:#ffffff;">Summary:</strong> ${escapeHtml(summary)}</p>`);
   }
@@ -353,7 +374,7 @@ function leadSectionHtml(story) {
       '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-left:3px solid #f97316;background-color:#0F172A;border-radius:12px;">'
       + '<tr><td style="padding:10px 16px;">'
       + `<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;"><strong style="color:#ffffff;">⚠️ Why It Matters:</strong> ${escapeHtml(whyItMatters)}</p>`
-      + sourceLine(story.sourceUrl, story.source)
+      + storyLinksHtml(story)
       + '</td></tr></table>',
     );
   }
@@ -385,7 +406,42 @@ function sourceLine(url, name, prefix = '🔗 Source:') {
   const link = url
     ? `<a href="${escapeHtml(url)}" style="color:#8E9AD3;text-decoration:none;">${label}</a>`
     : label;
-  return `<p style="margin:8px 0 0;font-size:12px;color:#6B76A3;">${prefix} ${link}</p>`;
+  // A prefix is optional (the publisher slot passes ''): avoid a stray leading
+  // space when there is no prefix.
+  const lead = prefix ? `${prefix} ` : '';
+  return `<p style="margin:8px 0 0;font-size:12px;color:#6B76A3;">${lead}${link}</p>`;
+}
+
+/**
+ * The per-story link block for the email: BOTH link slots.
+ *  1. Our NovrPulse article (`/news/{id}`) — shown ONLY when the article is live
+ *     on the site (`sitePublished`). A dead `/news/` link is never emitted.
+ *  2. The source/publisher link — ALWAYS shown when a publisher URL exists, so the
+ *     reader can always reach the original.
+ * When the story has no event (a manually-authored piece) but has a Reference/
+ * Full story URL, the publisher slot still renders. Escaping is handled here.
+ *
+ * @param {object} story
+ * @returns {string}
+ */
+function storyLinksHtml(story) {
+  const parts = [];
+  const siteUrl = safeUrl(story.siteUrl);
+  const publisherUrl = safeUrl(story.publisherUrl);
+
+  // Slot 1: our article, only when it is live. The pre-fix preview (no publish
+  // info, `sitePublished === undefined`) still shows it when an event id exists.
+  if (siteUrl && story.sitePublished !== false && siteUrl !== publisherUrl) {
+    parts.push(
+      `<p style="margin:8px 0 0;font-size:13px;color:#4353a3;"><a href="${escapeHtml(siteUrl)}" style="color:#4353a3;text-decoration:none;">Read the full story on NovrPulse</a></p>`,
+    );
+  }
+  // Slot 2: the publisher/source link, always when we have one (and not identical
+  // to the site link, to avoid a duplicated row).
+  if (publisherUrl && publisherUrl !== siteUrl) {
+    parts.push(sourceLine(publisherUrl, 'Source: ' + (story.publisherSource || 'source'), ''));
+  }
+  return parts.join('');
 }
 
 /**
@@ -401,7 +457,7 @@ function newsSectionHtml(stories) {
     const summaryHtml = summary
       ? `<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(summary)}</p>`
       : '';
-    const src = sourceLine(story.sourceUrl, story.source);
+    const src = storyLinksHtml(story);
     return `${divider}<p style="margin:16px 0 4px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>${summaryHtml}${src}`;
   });
   return sectionShell(sectionHeader(7) + blocks.join(''));
@@ -440,7 +496,7 @@ function attackSectionHtml(story) {
       + '</td></tr></table>',
     );
   }
-  parts.push(sourceLine(story.sourceUrl, story.source));
+  parts.push(storyLinksHtml(story));
   return sectionShell(parts.join(''));
 }
 
@@ -472,9 +528,7 @@ function productSectionHtml(story) {
     `<p style="margin:16px 0 6px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`,
     `<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(story.body)}</p>`,
   ];
-  if (story.sourceUrl) {
-    parts.push(`<p style="margin:0;font-size:13px;color:#6B76A3;">🔗 <a href="${escapeHtml(story.sourceUrl)}" style="color:#8E9AD3;text-decoration:none;">Learn more</a></p>`);
-  }
+  parts.push(storyLinksHtml(story));
   return sectionShell(parts.join(''));
 }
 
@@ -499,7 +553,7 @@ function eventsSectionHtml(stories) {
       const focus = story.body
         ? `<p style="margin:0 0 4px;font-size:13px;line-height:1.6;color:#9AA3C7;">Focus: ${escapeHtml(story.body)}</p>`
         : '';
-      return `<p style="margin:0 0 4px;font-size:14px;color:#C4CBE4;"><strong style="color:#ffffff;">${escapeHtml(story.headline)}</strong>${meta ? ` — ${meta}` : ''}</p>${focus}${sourceLine(story.sourceUrl, story.source, '📌 Source:')}`;
+      return `<p style="margin:0 0 4px;font-size:14px;color:#C4CBE4;"><strong style="color:#ffffff;">${escapeHtml(story.headline)}</strong>${meta ? ` — ${meta}` : ''}</p>${focus}${storyLinksHtml(story)}`;
     });
     return `<p style="margin:12px 0 6px;font-size:15px;font-weight:bold;color:#ffffff;">${title}</p>${items.join('')}`;
   };
@@ -596,13 +650,9 @@ export function buildTokenMap(vm) {
           );
         })
         .join('');
-      const link=safeUrl(story.sourceUrl);
-      // The per-story "read more" link. When the story has a linked event this is
-      // OUR article (`{publicOrigin}/news/{id}`) labelled "Read the full story on
-      // NovrPulse"; otherwise the publisher/source URL.
-      const readMore = link
-        ? '<p><a style="color:#4353a3" href="'+escapeHtml(link)+'">'+escapeHtml(story.source)+'</a></p>'
-        : '';
+      // Both links per story: our NovrPulse article (only when live on the site)
+      // and the original publisher/source link. See `storyLinksHtml`.
+      const readMore = storyLinksHtml(story);
       return '<h3 style="font: bold 25px/1.15 Georgia,serif;margin:12px 0">'+escapeHtml(story.headline)+'</h3>'+photo+paragraphs+readMore;
     });
     edition.push('<tr><td style="padding:22px;border-top:1px solid #cfcac1"><h2 style="font: bold 13px Arial;color:#632d8a;margin:0">'+heading+'</h2>'+blocks.join('')+'</td></tr>');

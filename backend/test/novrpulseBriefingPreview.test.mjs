@@ -255,6 +255,49 @@ describe('briefing preview: parsing', () => {
     assert.ok(!html.includes('Third sentence that must not appear'), 'the full body is not in the email');
   });
 
+  test('publishedEventIds drives both link slots: our article AND the publisher source', () => {
+    const linkWithEvent = (id) => ({
+      position: 0,
+      publishItem: {
+        functionId: 7,
+        body: `Site headline\n\nWHAT HAPPENED\nFirst sentence. Second sentence.`,
+        event: {
+          id,
+          title: 'Event headline',
+          canonicalUrl: `https://publisher.example/${id}`,
+          sources: [{ rawDocument: { source: { name: 'Techpoint' } } }],
+        },
+      },
+    });
+
+    // Published: site link AND publisher link; label the source.
+    const published = buildStory(linkWithEvent('evt-1'), { publishedEventIds: new Set(['evt-1']) });
+    assert.equal(published.sitePublished, true);
+    assert.equal(published.siteUrl, publicOrigin + '/news/evt-1');
+    assert.equal(published.publisherUrl, 'https://publisher.example/evt-1');
+    assert.equal(published.publisherSource, 'Techpoint');
+    const publishedHtml = renderBriefingPreview({
+      date: '19 November 2026',
+      preheader: '',
+      groups: groupStories([{ functionId: 7, items: [linkWithEvent('evt-1')] }], { publishedEventIds: new Set(['evt-1']) }),
+      unsubscribeUrl: '{{unsubscribeUrl}}',
+    });
+    assert.ok(publishedHtml.includes(publicOrigin + '/news/evt-1'), 'our article link is rendered');
+    assert.ok(publishedHtml.includes('Read the full story on NovrPulse'), 'our link is labelled');
+    assert.ok(publishedHtml.includes('https://publisher.example/evt-1'), 'the source link is rendered');
+    assert.ok(publishedHtml.includes('Techpoint'), 'the source link is labelled with the publisher');
+
+    // NOT published: no /news/ link — the publisher link is used instead.
+    const unpublishedHtml = renderBriefingPreview({
+      date: '19 November 2026',
+      preheader: '',
+      groups: groupStories([{ functionId: 7, items: [linkWithEvent('evt-1')] }], { publishedEventIds: new Set() }),
+      unsubscribeUrl: '{{unsubscribeUrl}}',
+    });
+    assert.ok(!unpublishedHtml.includes(publicOrigin + '/news/evt-1'), 'no dead /news/ link when un-published');
+    assert.ok(unpublishedHtml.includes('https://publisher.example/evt-1'), 'the publisher link is shown');
+  });
+
   test('derives source/sourceUrl from the linked event, else NovrPulse', () => {
     const withEvent = buildStory({
       position: 0,

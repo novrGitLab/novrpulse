@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { prisma } from '../src/utils/prisma.js';
 import { publishBriefing, previewBriefing } from '../src/controllers/briefingController.js';
+import { publicOrigin } from '../src/services/publicNews.js';
 
 // Publish → Preview → Send controller tests (owner requirement 2026-11-25).
 //
@@ -323,7 +324,7 @@ describe('briefing publish: production send', () => {
     });
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
     );
 
     assert.equal(statusCode, 200);
@@ -361,7 +362,7 @@ describe('briefing publish: production send', () => {
     });
 
     const { error } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-empty'] } }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-empty'] } }),
     );
 
     assert.ok(error);
@@ -389,7 +390,14 @@ function sectionWithEvent({ functionId, eventId }) {
       contentType: 'briefing',
       body: `Head ${functionId}\n\nSUMMARY\nSomething happened on ${eventId}.`,
       tier: 'public',
-      event: { id: eventId, cyberRegion: 'NG' },
+      event: {
+        id: eventId,
+        cyberRegion: 'NG',
+        // The publisher/source fallback link used when no article is published.
+        canonicalUrl: `https://publisher.example/${eventId}`,
+        title: `Event ${eventId}`,
+        sources: [{ rawDocument: { source: { name: `Source ${eventId}` } } }],
+      },
     },
   };
 }
@@ -429,7 +437,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'user-9' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'user-9', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200);
@@ -465,7 +473,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200);
@@ -487,7 +495,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
     assert.equal(payload.articleSummary.published, 1);
     assert.equal(payload.articleSummary.skipped, 1);
@@ -512,7 +520,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200, 'the send still succeeds');
@@ -541,52 +549,202 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     assert.equal(touched, false);
   });
 
-  // PRODUCTION PATH: with NO deps seam the article pass is scheduled with
-  // `setImmediate` and the handler returns immediately without the article result.
-  test('without a deps seam the pass is scheduled (articlePass: "scheduled") and not awaited', async () => {
+  // ORDERING (owner fix 2026-12-03): the article pass runs BEFORE the send and is
+  // AWAITED inline. Without a deps seam the DEFAULT deps run; the pass is still
+  // synchronous with respect to the send, so its result is in the response and the
+  // pass completed before the campaign was dispatched.
+  test('the article pass runs INLINE BEFORE the send (no deps seam)', async () => {
     const store = eventStore();
-    stubFetch(stubCampaign);
-
-    // Capture the scheduled callback instead of running it, so the test asserts
-    // the response shape deterministically and that scheduling was invoked. The
-    // response must NOT contain the article result (the pass has not run yet).
-    const realSetImmediate = globalThis.setImmediate;
-    const scheduled = [];
-    globalThis.setImmediate = (fn) => { scheduled.push(fn); return scheduled.length; };
-    let response;
-    try {
-      response = await withPrisma(store, () =>
-        call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
-      );
-    } finally {
-      globalThis.setImmediate = realSetImmediate;
-    }
-
-    const { statusCode, payload } = response;
-    assert.equal(statusCode, 200);
-    assert.equal(payload.sent, true);
-    assert.equal(payload.articlePass, 'scheduled', 'production reports the pass as scheduled');
-    assert.equal(payload.articles, undefined, 'the article result is not in the response');
-    assert.equal(payload.articleSummary, undefined, 'no summary in the response');
-    // Scheduling was invoked exactly once with a function.
-    assert.equal(scheduled.length, 1);
-    assert.equal(typeof scheduled[0], 'function');
-    // The email still went out and the briefing is marked published regardless.
-    assert.ok(calls.some((c) => c.path === '/campaigns/cmp-art/send'), 'the email was still sent');
-    assert.equal(store.briefings[0].status, 'published');
-
-    // Running the scheduled pass must never throw: a background failure is caught
-    // and logged. With no seam the default deps use the real Prisma
-    // `npEvent.findFirst`; stub it so the pass runs deterministically (each story
-    // is "not eligible" → skipped) and resolves without touching a database.
+    // Stub the default pass's Prisma eligibility probe so the pass runs without a
+    // database: neither event is eligible → both skipped → no site link.
     const realNpEvent = prisma.npEvent;
     prisma.npEvent = { findFirst: async () => null };
     try {
-      await assert.doesNotReject(async () => scheduled[0]());
+      stubFetch(stubCampaign);
+      const { statusCode, payload } = await withPrisma(store, () =>
+        call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+      );
+
+      assert.equal(statusCode, 200);
+      assert.equal(payload.sent, true);
+      // The pass completed inline BEFORE the response, so its result is present.
+      assert.equal(payload.articlePass, 'completed', 'the pass is completed, not scheduled');
+      assert.ok(Array.isArray(payload.articles), 'per-story article result is in the response');
+      assert.ok(payload.articleSummary, 'the article summary is in the response');
+      // The email still went out and the briefing is published.
+      assert.ok(calls.some((c) => c.path === '/campaigns/cmp-art/send'), 'the email was still sent');
+      assert.equal(store.briefings[0].status, 'published');
     } finally {
       if (realNpEvent === undefined) delete prisma.npEvent;
       else prisma.npEvent = realNpEvent;
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3c. FIX 1: ordering (pass BEFORE send) + FIX 2: both links per story.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('briefing publish: ordering + per-story links', () => {
+  test('the article pass runs BEFORE the send — the published article exists when the send is dispatched', async () => {
+    const store = eventStore();
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const saved = new Set(); // event ids whose article was published by the pass
+    const generated = new Set();
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async (id) => { saved.add(id); },
+    };
+
+    // At the exact moment the campaign is created (the send), every event that the
+    // pass claims to have published for the email MUST already have been saved.
+    let savedAtSend = null;
+    stubFetch((path) => {
+      if (path === '/campaigns') {
+        savedAtSend = new Set(saved);
+        return { id: 'cmp-order' };
+      }
+      if (path === '/campaigns/cmp-order/send') return { success: true, data: {} };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+
+    assert.equal(statusCode, 200);
+    assert.deepEqual(payload.articleSummary, { published: 2, skipped: 0, failed: 0 });
+    // ORDERING: both articles were saved BEFORE the campaign was dispatched.
+    assert.ok(savedAtSend, 'the send ran');
+    assert.deepEqual([...savedAtSend].sort(), ['ev-7', 'ev-8'], 'both articles were live before the send');
+  });
+
+  test('a story whose article was NOT published links to the publisher (no dead /news/ link)', async () => {
+    const store = eventStore();
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const generated = new Set();
+    const deps = {
+      // Only ev-8 is eligible; ev-7 is skipped (ineligible) → not on the site.
+      isEligible: async (id) => id === 'ev-8',
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async () => {},
+    };
+
+    stubFetch((path) => {
+      if (path === '/campaigns') return { id: 'cmp-links' };
+      if (path === '/campaigns/cmp-links/send') return { success: true, data: {} };
+      throw new Error(`unexpected ${path}`);
+    });
+    const { payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    assert.equal(payload.articleSummary.published, 1);
+    assert.equal(payload.articleSummary.skipped, 1);
+    assert.equal(payload.articles.find((a) => a.eventId === 'ev-7').reason, 'not eligible for an article');
+
+    const body = calls.find((c) => c.path === '/campaigns').body.body;
+    // The un-published ev-7 story must NOT carry a dead /news/ link …
+    assert.ok(!body.includes(publicOrigin + '/news/ev-7'), 'no dead /news/ link for the un-published story');
+    // … it must link to the publisher instead.
+    assert.ok(body.includes('https://publisher.example/ev-7'), 'the un-published story links to its publisher');
+    // The published ev-8 story DOES get its NovrPulse article link …
+    assert.ok(body.includes(publicOrigin + '/news/ev-8'), 'the published story links to our article');
+  });
+
+  test('a published story renders BOTH the NovrPulse article link and the source link', async () => {
+    const store = eventStore();
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const generated = new Set();
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async () => {},
+    };
+    stubFetch(stubCampaign);
+    await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    const body = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(body.includes(publicOrigin + '/news/ev-8'), 'the NovrPulse article link is present');
+    assert.ok(body.includes('Read the full story on NovrPulse'), 'the NovrPulse link is labelled');
+    assert.ok(body.includes('https://publisher.example/ev-8'), 'the source/publisher link is present');
+    assert.ok(body.includes('Source ev-8'), 'the source link is labelled with the publisher name');
+  });
+
+  test('when no article can be published the send proceeds and stories fall back to publisher links', async () => {
+    const store = eventStore();
+    // Every story fails inside the per-story guard: the walk continues, the send
+    // still goes out, and no story gets a /news/ link.
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async () => { throw new Error('cannot prepare a draft'); },
+    };
+    stubFetch(stubCampaign);
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    assert.equal(statusCode, 200, 'the send still succeeds');
+    assert.equal(payload.sent, true);
+    assert.equal(payload.articleSummary.failed, 2, 'both stories failed to publish');
+    const body = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(!body.includes(publicOrigin + '/news/'), 'no /news/ link when no article is live');
+    assert.ok(body.includes('https://publisher.example/ev-8'), 'the story falls back to the publisher link');
+  });
+
+  test('a catastrophic pass failure is caught and the send still proceeds with publisher fallback links', async () => {
+    const store = eventStore();
+    // Force the pass walk itself to throw (outside the per-story catch) by making
+    // an injected dep getter throw when the deps object is destructured.
+    const deps = {
+      get isEligible() { throw new Error('catastrophic'); },
+    };
+    stubFetch(stubCampaign);
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    assert.equal(statusCode, 200, 'the send still succeeds');
+    assert.equal(payload.sent, true);
+    assert.equal(payload.articlePass, 'failed', 'the response says the pass failed');
+    assert.deepEqual(payload.articleSummary, { published: 0, skipped: 0, failed: 0 });
+    const body = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(!body.includes(publicOrigin + '/news/'), 'no /news/ link when the pass failed');
+    assert.ok(body.includes('https://publisher.example/ev-8'), 'the story falls back to the publisher link');
+  });
+
+  // AUTHZ (security fix 2026-12-03): publishing a full public article is ADMIN-only
+  // (`/articles/:id/publish` requires ADMIN). Because the article pass publishes as
+  // a side effect of sending, a non-ADMIN (e.g. SENDER) must NOT run it.
+  test('a SENDER send skips the pass, publishes nothing, and uses publisher links', async () => {
+    const store = eventStore();
+    // The seam would publish if it ran — but it must never be invoked for a SENDER.
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const generated = new Set();
+    const saved = [];
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async (id) => { saved.push(id); },
+    };
+    stubFetch(stubCampaign);
+
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'sender-1', role: 'SENDER' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+
+    assert.equal(statusCode, 200, 'the email still goes out');
+    assert.equal(payload.sent, true);
+    assert.equal(payload.articlePass, 'skipped', 'the pass is skipped for a non-ADMIN');
+    assert.deepEqual(payload.articleSummary, { published: 0, skipped: 0, failed: 0 });
+    assert.deepEqual(payload.articles, []);
+    assert.deepEqual(saved, [], 'no article was published for a SENDER');
+    const body = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(!body.includes(publicOrigin + '/news/'), 'a SENDER send emits NO /news/ links');
+    assert.ok(body.includes('https://publisher.example/ev-8'), 'stories use publisher fallback links');
   });
 });
 
@@ -609,11 +767,52 @@ describe('briefing publish: renderer parity', () => {
 
     // 2. What the publish send puts in the campaign body.
     await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
     );
     const sendHtml = calls.find((c) => c.path === '/campaigns').body.body;
 
     assert.equal(sendHtml, previewHtml, 'the sent email is byte-identical to the preview');
+  });
+
+  // DIVERGENCE (2026-12-03): for an EVENT-BEARING story that the article pass does
+  // NOT publish into a site article, the preview shows the site link OPTIMISTICALLY
+  // (the preview endpoint has no publish information) while the sent email falls
+  // back to the publisher link. This pins the intended divergence so a future change
+  // cannot silently re-add optimistic send links.
+  test('an event-bearing un-published story links to /news/ in the preview but to the publisher in the sent email', async () => {
+    const store = eventStore();
+    // ev-7 is ineligible → skipped → NOT on the site; ev-8 publishes.
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const generated = new Set();
+    const deps = {
+      isEligible: async (id) => id === 'ev-8',
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async () => {},
+    };
+    stubFetch((path) => {
+      if (path === '/campaigns') return { id: 'cmp-diverge' };
+      if (path === '/campaigns/cmp-diverge/send') return { success: true, data: {} };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    // 1. Preview: the site link is optimistic for the un-published ev-7 story.
+    const previewRes = await withPrisma(store, () => call(previewBriefing, { params: { id: 'br-1' } }));
+    const previewHtml = previewRes.payload.html;
+    assert.ok(previewHtml.includes(publicOrigin + '/news/ev-7'), 'the preview optimistically shows a /news/ link');
+    assert.ok(previewHtml.includes('Read the full story on NovrPulse'), 'the preview labels the optimistic site link');
+
+    // 2. Send: ev-7's article was NOT published, so the email uses the publisher link.
+    await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    const sendHtml = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(!sendHtml.includes(publicOrigin + '/news/ev-7'), 'the sent email has NO /news/ link for the un-published story');
+    assert.ok(sendHtml.includes('https://publisher.example/ev-7'), 'the sent email falls back to the publisher link');
+    // The published ev-8 story still gets its site link in the send.
+    assert.ok(sendHtml.includes(publicOrigin + '/news/ev-8'), 'the published story keeps its /news/ link');
+
+    assert.notEqual(sendHtml, previewHtml, 'preview and send intentionally diverge for un-published event-bearing stories');
   });
 });
 
