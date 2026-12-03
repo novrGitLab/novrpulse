@@ -6,6 +6,7 @@ import config from '../src/config/env.js';
 import {
   rewriteEventToDraft,
   recommendEvents,
+  recommendCandidates,
   assessOverlap,
   overlapTokens,
   buildRewriteSystem,
@@ -54,27 +55,46 @@ function makeStore(seed = {}) {
     });
   }
 
+  // The recommender's nested `publishItems.where` filter. Unlike `eq`, a `null`
+  // constraint also matches an `undefined` field (Prisma treats a missing column
+  // the same as NULL for these three nullable lifecycle flags), and it honours
+  // the `createdAt: { gte }` "in play" cutoff.
+  function matchesItemWhere(row, where = {}) {
+    return Object.entries(where).every(([k, v]) => {
+      if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
+        if ('gte' in v) return row[k] instanceof Date && row[k].getTime() >= new Date(v.gte).getTime();
+        if ('in' in v) return v.in.includes(row[k]);
+        if ('not' in v) return row[k] !== v.not;
+      }
+      if (v === null) return row[k] === null || row[k] === undefined;
+      return row[k] === v;
+    });
+  }
+
   const npEvent = {
     async findUnique({ where }) {
       return events.find((e) => e.id === where.id) ?? null;
     },
-    async findMany({ where = {}, orderBy, take } = {}) {
+    async findMany({ where = {}, orderBy, take, select } = {}) {
       let rows = events.filter((e) => eq(e, where));
       if (orderBy?.publishedAt === 'desc') {
         rows = [...rows].sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
       }
       if (typeof take === 'number') rows = rows.slice(0, take);
+      // The nested `publishItems.where` the recommender passes (the three live
+      // flags plus `createdAt: { gte: inPlayCutoff }`) must be honoured, or the
+      // 24h "in-play" exclusion cannot be exercised. Absent a nested where,
+      // fall back to the live-item filter (a standalone item lookup is live-only).
+      const itemWhere = select?.publishItems?.where ?? {
+        withdrawnAt: null, publishedAt: null, rejectedAt: null,
+      };
       return rows.map((e) => ({
         id: e.id,
         title: e.title,
         summary: e.summary ?? '',
         publishedAt: e.publishedAt ?? null,
         cyberRegion: e.cyberRegion ?? null,
-        publishItems: (e.publishItems ?? []).filter(
-          (p) => (p.withdrawnAt === null || p.withdrawnAt === undefined)
-            && (p.publishedAt === null || p.publishedAt === undefined)
-            && (p.rejectedAt === null || p.rejectedAt === undefined),
-        ),
+        publishItems: (e.publishItems ?? []).filter((p) => matchesItemWhere(p, itemWhere)),
         sources: e.sources ?? [],
       }));
     },
@@ -953,9 +973,10 @@ describe('aiDraft — recommend', () => {
   });
 
   test('events that already have a live publish item are excluded from candidates', async () => {
+    // The item is live AND was created just now (in play for this edition).
     const store = makeStore({
       events: [
-        event({ id: 'e1', title: 'Already drafted', publishItems: [{ id: 'pi-x', withdrawnAt: null, publishedAt: null, rejectedAt: null }] }),
+        event({ id: 'e1', title: 'Already drafted', publishItems: [{ id: 'pi-x', createdAt: new Date(), withdrawnAt: null, publishedAt: null, rejectedAt: null }] }),
         event({ id: 'e2', title: 'Fresh candidate', publishItems: [] }),
       ],
     });
@@ -983,6 +1004,208 @@ describe('aiDraft — recommend', () => {
     const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm }));
     assert.equal(out.recommendations[0].judgements.length, 0);
     assert.equal(store.judgements.length, 0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recommend — 24h "in play" cutoff (owner requirement #7: reuse across days)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// The candidate query EXCLUDES an event only when it has a LIVE publish item
+// CREATED IN THE LAST 24h (in play for this edition). An event whose draft is
+// older than 24h is REUSABLE and must remain a candidate. The in-memory fake
+// honours the nested `createdAt: { gte: inPlayCutoff }` so this is exercised.
+
+function liveItem({ id, createdAt, over = {} }) {
+  return { id, createdAt, withdrawnAt: null, publishedAt: null, rejectedAt: null, ...over };
+}
+
+describe('aiDraft — recommend 24h in-play cutoff', () => {
+  test('an event with an OLD (>24h) live draft is still a candidate (reusable across days)', async () => {
+    const now = Date.now();
+    const olderThanWindow = new Date(now - 48 * 3_600_000); // 48h ago: live, but not in play
+    const store = makeStore({
+      events: [
+        event({
+          id: 'reusable',
+          title: 'Yesterday: NCC advisory',
+          publishedAt: new Date(now),
+          publishItems: [liveItem({ id: 'pi-old', createdAt: olderThanWindow })],
+        }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'still fits', confidence: 0.8 }] });
+
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm }));
+
+    assert.ok(llm.calls[0].prompt.includes('Yesterday: NCC advisory'),
+      'the >24h-old draft does not block reuse');
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['reusable']);
+  });
+
+  test('an event with a RECENT (<24h) live draft is EXCLUDED (already in play)', async () => {
+    const now = Date.now();
+    const insideWindow = new Date(now - 2 * 3_600_000); // 2h ago: in play
+    const store = makeStore({
+      events: [
+        event({
+          id: 'in-play',
+          title: 'Already picked today',
+          publishedAt: new Date(now),
+          publishItems: [liveItem({ id: 'pi-new', createdAt: insideWindow })],
+        }),
+        event({ id: 'fresh', title: 'Open candidate', publishedAt: new Date(now - 60_000) }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.8 }] });
+
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm }));
+
+    assert.equal(llm.calls[0].prompt.includes('Already picked today'), false,
+      'a draft created <24h ago is in play and excluded');
+    assert.ok(llm.calls[0].prompt.includes('Open candidate'));
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['fresh']);
+  });
+
+  test('the cutoff is exercised together: an old item stays, a recent item is excluded', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({
+          id: 'reusable',
+          title: 'Reusable across days',
+          publishedAt: new Date(now),
+          publishItems: [liveItem({ id: 'pi-old', createdAt: new Date(now - 25 * 3_600_000) })],
+        }),
+        event({
+          id: 'in-play',
+          title: 'In play now',
+          publishedAt: new Date(now - 60_000),
+          publishItems: [liveItem({ id: 'pi-new', createdAt: new Date(now - 3_600_000) })],
+        }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.8 }] });
+
+    const out = await withPrisma(store, () => recommendCandidates({ now: new Date(now) }));
+
+    assert.deepEqual(out.candidates.map((c) => c.id), ['reusable'],
+      'only the >24h-old draft event remains a candidate');
+    assert.deepEqual(
+      (await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm })))
+        .recommendations[0].judgements.map((j) => j.eventId),
+      ['reusable'],
+    );
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recommend — newsroom-first restriction (owner decision)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('aiDraft — recommend newsroom-first restriction', () => {
+  test('restrictToEventIds limits candidates to those ids and reports source:newsroom', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'newsroom-1', title: 'Today: NCC advisory', publishedAt: new Date(now) }),
+        event({ id: 'newsroom-2', title: 'Today: bank breach', publishedAt: new Date(now - 60_000) }),
+        event({ id: 'other-1', title: 'Older wire story', publishedAt: new Date(now - 120_000) }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'matches', confidence: 0.9 }] });
+
+    const out = await withPrisma(store, () =>
+      recommendEvents({ functionIds: [7], limit: 2, restrictToEventIds: ['newsroom-1', 'newsroom-2'], llm }),
+    );
+
+    assert.equal(out.source, 'newsroom', 'the restricted pool was used');
+    // The prompt handed to the model carries only the restricted ids.
+    assert.ok(llm.calls[0].prompt.includes('Today: NCC advisory'));
+    assert.ok(llm.calls[0].prompt.includes('Today: bank breach'));
+    assert.equal(llm.calls[0].prompt.includes('Older wire story'), false,
+      'an unrestricted candidate must never reach the model');
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['newsroom-1']);
+  });
+
+  test('a restricted id that is NOT cyber / out-of-window is ineligible (empty → fallback)', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        // The only restricted id is non-cyber → the restricted pool is empty.
+        event({ id: 'noncyber', title: 'Fintech funding round', publishedAt: new Date(now), isCybersecurity: false }),
+        // A normal eligible candidate the fallback will use.
+        event({ id: 'cyber', title: 'Ransomware incident', publishedAt: new Date(now - 60_000) }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'cyber fits', confidence: 0.7 }] });
+
+    const out = await withPrisma(store, () =>
+      recommendEvents({ functionIds: [7], limit: 2, restrictToEventIds: ['noncyber'], llm }),
+    );
+
+    assert.equal(out.source, 'recommendation', 'an empty restricted pool falls back');
+    assert.ok(llm.calls[0].prompt.includes('Ransomware incident'), 'the fallback pool reached the model');
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['cyber']);
+  });
+
+  test('a restricted set with no eligible id falls back to the full candidates', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'cyber-1', title: 'Cyber story one', publishedAt: new Date(now) }),
+        event({ id: 'cyber-2', title: 'Cyber story two', publishedAt: new Date(now - 60_000) }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.6 }] });
+
+    // The restricted ids match NOTHING in the store → fall back to normal pool.
+    const out = await withPrisma(store, () =>
+      recommendEvents({ functionIds: [7], limit: 2, restrictToEventIds: ['ghost-1'], llm }),
+    );
+
+    assert.equal(out.source, 'recommendation');
+    assert.ok(llm.calls[0].prompt.includes('Cyber story one'));
+    assert.ok(llm.calls[0].prompt.includes('Cyber story two'));
+  });
+
+  test('no restrictToEventIds keeps the current behaviour and reports source:recommendation', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'e1', title: 'NCC advisory', publishedAt: new Date(now) }),
+        event({ id: 'e2', title: 'Bank breach', publishedAt: new Date(now - 60_000) }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.8 }] });
+
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm }));
+
+    assert.equal(out.source, 'recommendation');
+    assert.equal(store.judgements.length, 1);
+  });
+
+  test('an empty restrictToEventIds array is treated as no restriction (fallback path)', async () => {
+    const now = Date.now();
+    const store = makeStore({ events: [event({ id: 'e1', title: 'NCC advisory', publishedAt: new Date(now) })] });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.8 }] });
+
+    const out = await withPrisma(store, () =>
+      recommendEvents({ functionIds: [7], limit: 2, restrictToEventIds: [], llm }),
+    );
+
+    assert.equal(out.source, 'recommendation');
+    assert.equal(out.recommendations[0].judgements.length, 1);
+  });
+
+  test('empty candidates still reports the actual source (empty restricted → recommendation)', async () => {
+    const store = makeStore({ events: [] });
+    const llm = stubLlm({ picks: [] });
+    const out = await withPrisma(store, () =>
+      recommendEvents({ functionIds: [7], limit: 2, restrictToEventIds: ['ghost'], llm }),
+    );
+    assert.equal(out.source, 'recommendation');
+    assert.equal(llm.calls.length, 0);
   });
 });
 

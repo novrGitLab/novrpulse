@@ -634,10 +634,35 @@ export function buildRecommendPrompt(candidates) {
  * to the last 24 hours (Lagos day ≈ UTC+1; `createdAt >= now - 24h`), NOT to the
  * mere existence of a live item.
  *
- * @param {{since?:Date, now?:Date}} [opts]
- * @returns {Promise<Array<{id:string, title:string, summary:string, sourceName:string|null}>>}
+ * NEWSROOM-FIRST (owner decision): when `restrictToEventIds` is a NON-EMPTY
+ * array, the candidate pool is those ids INTERSECTED with the normal eligibility
+ * (`isCybersecurity: true`, the publishedAt window, not-drafted-in-24h). The
+ * intersection is a plain `id: { in: [...] }` filter, so it stays efficient even
+ * for a long list; the caller caps the list length at the HTTP boundary. If that
+ * restricted query yields NO eligible candidates, this falls back to the normal
+ * (unrestricted) query — "not enough" means exactly zero candidates, the owner's
+ * defined threshold. `recommendEvents` reports which pool was used as `source`.
+ *
+ * @param {{since?:Date, now?:Date, restrictToEventIds?:string[]}} [opts]
+ * @returns {Promise<{candidates:Array<{id:string, title:string, summary:string, sourceName:string|null}>, source:('newsroom'|'recommendation')}>}
  */
-export async function recommendCandidates({ now = new Date() } = {}) {
+export async function recommendCandidates({ now = new Date(), restrictToEventIds } = {}) {
+  const restricted = Array.isArray(restrictToEventIds) && restrictToEventIds.length > 0;
+  if (restricted) {
+    const pool = await queryCandidates({ now, restrictToEventIds });
+    if (pool.length > 0) return { candidates: pool, source: 'newsroom' };
+  }
+  return { candidates: await queryCandidates({ now }), source: 'recommendation' };
+}
+
+/**
+ * The shared candidate query. `restrictToEventIds` (when non-empty) narrows the
+ * pool to `id: { in: [...] }`; every other eligibility rule is unchanged.
+ *
+ * @param {{now:Date, restrictToEventIds?:string[]}} opts
+ * @returns {Promise<Array<{id:string, title:string, summary:string, sourceName:string|null, cyberRegion:(string|null)}>>}
+ */
+async function queryCandidates({ now, restrictToEventIds }) {
   const since = new Date(now.getTime() - RECOMMEND_WINDOW_HOURS * 3_600_000);
   // Only drafts created in the last 24h are "in play" for the current edition.
   const inPlayCutoff = new Date(now.getTime() - 24 * 3_600_000);
@@ -648,6 +673,11 @@ export async function recommendCandidates({ now = new Date() } = {}) {
       // 2026-11-26): the recommender must draw from the same cyber-filtered set
       // the team works in, not from general tech/business/finance stories.
       isCybersecurity: true,
+      // Newsroom-first: narrow to a specific id set when the caller restricts.
+      // The intersection with the rules above is a single indexed `in` filter.
+      ...(Array.isArray(restrictToEventIds) && restrictToEventIds.length > 0
+        ? { id: { in: restrictToEventIds } }
+        : {}),
     },
     orderBy: { publishedAt: 'desc' },
     take: RECOMMEND_MAX_EVENTS,
@@ -690,19 +720,27 @@ export async function recommendCandidates({ now = new Date() } = {}) {
  * judgement (pending) with the frozen candidate snapshot; the human accepts or
  * rejects it via the existing `/api/ai-judgements` endpoints.
  *
+ * NEWSROOM-FIRST (owner decision): `restrictToEventIds` (when non-empty) limits
+ * the candidate pool to those ids (intersected with the normal eligibility). If
+ * the restricted pool is empty the service falls back to the full candidate set.
+ * The response `source` field reports which pool actually ran:
+ *   'newsroom'       → the restricted pool had candidates;
+ *   'recommendation' → the fallback (unrestricted) pool was used.
+ *
  * @param {object} [input]
  * @param {number[]} [input.functionIds]
  * @param {number} [input.limit=2]
+ * @param {string[]} [input.restrictToEventIds] newsroom story ids to prefer
  * @param {object} [input.llm]
- * @returns {Promise<{ recommendations: Array<{functionId:number, judgements:object[]}> }>}
+ * @returns {Promise<{ recommendations: Array<{functionId:number, judgements:object[]}>, source:('newsroom'|'recommendation') }>}
  * @throws {AppError} 503 AI_NOT_CONFIGURED
  */
-export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limit = 4, llm } = {}) {
+export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limit = 4, restrictToEventIds, llm } = {}) {
   assertConfigured();
 
-  const candidates = await recommendCandidates();
+  const { candidates, source } = await recommendCandidates({ restrictToEventIds });
   if (candidates.length === 0) {
-    return { recommendations: functionIds.map((functionId) => ({ functionId, judgements: [] })) };
+    return { recommendations: functionIds.map((functionId) => ({ functionId, judgements: [] })), source };
   }
 
   const client = llm || getLlm();
@@ -762,7 +800,7 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
     recommendations.push({ functionId, judgements });
   }
 
-  return { recommendations };
+  return { recommendations, source };
 }
 
 

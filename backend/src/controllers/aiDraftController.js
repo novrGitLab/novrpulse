@@ -25,6 +25,9 @@ const rewriteSchema = Joi.object({
 const recommendSchema = Joi.object({
   functionIds: Joi.array().items(Joi.number().integer().min(1).max(8)).default(NEWS_DERIVED_PILLARS),
   limit: Joi.number().integer().min(1).max(6).default(4),
+  // NEWSROOM-FIRST: today's newsroom story ids to restrict the recommender to.
+  // Optional; capped (200) so the `id: { in: [...] }` intersection stays bounded.
+  restrictToEventIds: Joi.array().items(Joi.string().uuid()).max(200).optional(),
 });
 
 /** Assert the request carries an authenticated user. */
@@ -82,10 +85,10 @@ export async function aiDraft(req, res) {
 export async function recommend(req, res) {
   requireEditor(req);
 
-  const { functionIds, limit } = await validate(recommendSchema, req.body ?? {});
+  const { functionIds, limit, restrictToEventIds } = await validate(recommendSchema, req.body ?? {});
 
   try {
-    const result = await recommendEvents({ functionIds, limit });
+    const result = await recommendEvents({ functionIds, limit, restrictToEventIds });
     return res.json(result);
   } catch (err) {
     // The service degrades per-section on a provider hiccup, so anything that
