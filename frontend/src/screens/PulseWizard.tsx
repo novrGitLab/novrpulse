@@ -822,6 +822,35 @@ export default function PulseWizard() {
   const [writeBusy, setWriteBusy] = useState(false);
   const [writeError, setWriteError] = useState(null);
 
+  // Today's stories for "Pick your own" AND for the newsroom-first recommend
+  // restriction. The API has no `date` param, so we narrow server-side with
+  // `since` = Lagos midnight and keep only the Lagos-day, cyber-filtered,
+  // non-dismissed stories — the SAME day/cyber definition the newsroom (/pulse)
+  // uses (`since` expression + `lagosDayKey`), but WITHOUT the user's interactive
+  // chip filters (region / threat-intel / search). So this is today's whole
+  // newsroom, not the filtered view.
+  const since = useMemo(() => new Date(`${dayKey}T00:00:00+01:00`).toISOString(), [dayKey]);
+  const {
+    data: eventsData,
+    isFetched: eventsFetched,
+    isError: eventsError,
+  } = usePulseEvents({ pageSize: 100, since, isCybersecurity: true });
+  const todayStories = useMemo(() => {
+    const items = eventsData?.items ?? [];
+    return items
+      .filter((e) => e.publishedAt && lagosDayKey(e.publishedAt) === dayKey)
+      .filter((e) => e.reviewStatus !== 'dismissed')
+      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
+  }, [eventsData, dayKey]);
+
+  // The newsroom's today story ids, handed to the recommender so it picks from
+  // today's newsroom first (newsroom-first) — empty when there are no stories
+  // yet, in which case the recommend call is made WITHOUT the param (fallback).
+  const todayNewsroomIds = useMemo(
+    () => todayStories.map((e) => e.id),
+    [todayStories],
+  );
+
   // ── Step 1 data: one recommend call on open. ────────────────────────────────
   const recommend = useRecommendEvents();
   const accept = useAcceptJudgement();
@@ -830,18 +859,27 @@ export default function PulseWizard() {
   const [recError, setRecError] = useState(null);
 
   useEffect(() => {
-    if (recommendStarted.current) return;
+    // Wait for today's newsroom list to settle before recommending: the
+    // restriction needs the real ids, and an unresolved list would wrongly
+    // force the fallback. Fire exactly once, after the news query resolves.
+    if (!eventsFetched || recommendStarted.current) return;
     recommendStarted.current = true;
     (async () => {
       setRecError(null);
       try {
-        await recommend.mutateAsync({});
+        // Newsroom-first when today's newsroom has stories; otherwise call with
+        // no restriction so the recommender uses its normal pool (fallback).
+        // If the newsroom query ERRORED, we cannot distinguish "no stories" from
+        // "fetch failed"; still fall back, but the wizard won't claim a newsroom match.
+        await recommend.mutateAsync(
+          todayNewsroomIds.length > 0 ? { restrictToEventIds: todayNewsroomIds } : {},
+        );
       } catch (e) {
         setRecError(e);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [eventsFetched, todayNewsroomIds]);
 
   // The recommend response rows: { id, eventId, eventTitle, rationale, confidence, outcome }.
   const recommendationsBySection = useMemo(() => {
@@ -854,16 +892,14 @@ export default function PulseWizard() {
 
   const aiNotConfigured = recError?.status === 503;
 
-  // Today's stories for "Pick your own". The API has no date param, so fetch a
-  // wide page and filter to the Lagos day client-side (as PulseToday does).
-  const { data: eventsData } = usePulseEvents({ pageSize: 100, isCybersecurity: true });
-  const todayStories = useMemo(() => {
-    const items = eventsData?.items ?? [];
-    return items
-      .filter((e) => e.publishedAt && lagosDayKey(e.publishedAt) === dayKey)
-      .filter((e) => e.reviewStatus !== 'dismissed')
-      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
-  }, [eventsData, dayKey]);
+  // Which candidate pool the recommender actually used: 'newsroom' = today's
+  // newsroom stories, 'recommendation' = the fallback pool. The UI labels it.
+  const recSource = recommend.data?.source;
+  const recSourceLabel = recSource === 'newsroom'
+    ? "From today's newsroom"
+    // Global (one candidate pool for all sections), so keep the wording global —
+    // not "for this section".
+    : 'Recommended (fallback — no eligible newsroom stories today)';
 
   const takenEventIds = useMemo(
     () => new Set(Object.values(picks).map((p) => p.eventId)),
@@ -895,7 +931,9 @@ export default function PulseWizard() {
         judgementId: row.id,
         eventId: row.eventId,
         title: row.eventTitle,
-        source: row.source ?? '',
+        // The recommendation DTO carries no publisher source; the draft card
+        // falls back to the event's sourceName once the draft is loaded.
+        source: '',
         status: 'approved',
       },
     }));
@@ -1110,7 +1148,19 @@ export default function PulseWizard() {
                   Suggestions are unavailable. Choose stories from the news wire.
                 </span>
               )}
+              {eventsError && (
+                <span className="mt-1 block text-warning">
+                  Could not load today&apos;s newsroom — suggestions use the wider pool.
+                </span>
+              )}
             </p>
+
+            {recSource && (
+              <p className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 text-[12px] font-semibold text-secondary-foreground">
+                {recSource === 'newsroom' ? <Sparkles className="h-3.5 w-3.5" /> : null}
+                {recSourceLabel}
+              </p>
+            )}
 
             {recError && !aiNotConfigured && (
               <p role="alert" className="rounded-md bg-destructive/10 px-4 py-3 text-sm text-destructive">
