@@ -17,37 +17,36 @@
  *
  * It does NOT modify the registry. Add only the USABLE ones, as config entries.
  */
+import { pathToFileURL } from 'node:url';
 import { fetchText } from '@novr/ingest/fetch';
 import { parseRss } from '@novr/ingest/parse';
 
-const URLs = process.argv.slice(2);
-if (URLs.length === 0) {
-  console.log('Usage: node scripts/probe-sources.mjs <url> [url ...]');
-  process.exit(0);
-}
-
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
-function looksRss(body) {
+export function looksRss(body) {
   return /<\?xml|<rss|<feed|<channel/i.test(body.slice(0, 2000));
 }
 
-async function probe(url) {
-  const started = Date.now();
+export async function probe(url, { fetch = fetchText } = {}) {
   let res;
   try {
-    res = await fetchText(url, { logger: quiet, headers: { Accept: 'application/rss+xml, application/xml, application/json, text/html;q=0.8' } });
+    res = await fetch(url, { logger: quiet, headers: { Accept: 'application/rss+xml, application/xml, application/json, text/html;q=0.8' } });
   } catch (err) {
+    // `fetchText` THROWS on non-2xx (a FetchError carrying `.status`), so the HTTP
+    // classification has to happen here, not after the call. 403/429 are bot/WAF
+    // blocks; any other HTTP error is a plain ERROR. A transport/SSRF failure has
+    // no status and falls back to the message heuristic.
+    const status = err?.status;
     const msg = String(err?.message ?? err);
+    if (status === 403 || status === 429)
+      return { url, status, verdict: 'BLOCKED', detail: `HTTP ${status} (bot/WAF block — test again from another IP)` };
+    if (status >= 400) return { url, status, verdict: 'ERROR', detail: `HTTP ${status}` };
     const blocked = /Blocked address|private|EBADIP|ETOOMANYREDIRECTS/i.test(msg);
     return { url, verdict: blocked ? 'BLOCKED' : 'ERROR', detail: msg.slice(0, 120) };
   }
   const status = res.status;
-  const ct = String(res.headers?.['content-type'] ?? '').toLowerCase();
+  const ct = String(res.headers?.get?.('content-type') ?? '').toLowerCase();
   const body = typeof res.body === 'string' ? res.body : '';
-
-  if (status === 403 || status === 429) return { url, status, verdict: 'BLOCKED', detail: `HTTP ${status} (bot/WAF block — test again from another IP)` };
-  if (status >= 400) return { url, status, verdict: 'ERROR', detail: `HTTP ${status}` };
 
   if (/json/.test(ct) || (body.trim().startsWith('{') || body.trim().startsWith('['))) {
     try {
@@ -72,11 +71,21 @@ async function probe(url) {
   return { url, status, verdict: 'NOT-A-FEED', detail: 'HTML page, no RSS/Atom/JSON — would need an htmlMap parser' };
 }
 
-console.log(`\nProbing ${URLs.length} candidate source(s)…\n`);
-for (const url of URLs) {
-  const r = await probe(url);
-  const bits = [r.verdict.padEnd(38), (r.status ?? '').toString().padEnd(4), r.url];
-  console.log(bits.join('  ') + (r.detail ? `  — ${r.detail}` : ''));
+// ── CLI entry (skipped when imported by a test) ───────────────────────────────
+const isCli = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isCli) {
+  const URLs = process.argv.slice(2);
+  if (URLs.length === 0) {
+    console.log('Usage: node scripts/probe-sources.mjs <url> [url ...]');
+    process.exit(0);
+  }
+
+  console.log(`\nProbing ${URLs.length} candidate source(s)…\n`);
+  for (const url of URLs) {
+    const r = await probe(url);
+    const bits = [r.verdict.padEnd(38), (r.status ?? '').toString().padEnd(4), r.url];
+    console.log(bits.join('  ') + (r.detail ? `  — ${r.detail}` : ''));
+  }
+  console.log('\nAdd only USABLE entries to the registry (backend/src/services/novrpulse/sources shim -> @novr/ingest sources). JSON sources need a jsonMap config.');
+  process.exit(0);
 }
-console.log('\nAdd only USABLE entries to the registry (backend/src/services/novrpulse/sources shim -> @novr/ingest sources). JSON sources need a jsonMap config.');
-process.exit(0);

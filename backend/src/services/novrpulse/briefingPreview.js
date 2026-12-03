@@ -350,9 +350,7 @@ function leadSectionHtml(story) {
 
   const parts = [sectionHeader(8)];
   parts.push(`<p style="margin:16px 0 6px;font-size:18px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`);
-  if (story.siteUrl || story.publisherUrl || story.sourceUrl) {
-    parts.push(storyLinksHtml(story));
-  }
+  parts.push(storyLinksHtml(story));
   if (summary) {
     parts.push(`<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;"><strong style="color:#ffffff;">Summary:</strong> ${escapeHtml(summary)}</p>`);
   }
@@ -408,7 +406,10 @@ function sourceLine(url, name, prefix = '🔗 Source:') {
   const link = url
     ? `<a href="${escapeHtml(url)}" style="color:#8E9AD3;text-decoration:none;">${label}</a>`
     : label;
-  return `<p style="margin:8px 0 0;font-size:12px;color:#6B76A3;">${prefix} ${link}</p>`;
+  // A prefix is optional (the publisher slot passes ''): avoid a stray leading
+  // space when there is no prefix.
+  const lead = prefix ? `${prefix} ` : '';
+  return `<p style="margin:8px 0 0;font-size:12px;color:#6B76A3;">${lead}${link}</p>`;
 }
 
 /**
@@ -527,9 +528,7 @@ function productSectionHtml(story) {
     `<p style="margin:16px 0 6px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`,
     `<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(story.body)}</p>`,
   ];
-  if (story.siteUrl || story.publisherUrl || story.sourceUrl) {
-    parts.push(storyLinksHtml(story));
-  }
+  parts.push(storyLinksHtml(story));
   return sectionShell(parts.join(''));
 }
 

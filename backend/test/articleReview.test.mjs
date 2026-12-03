@@ -4,7 +4,85 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/utils/prisma.js';
 import { findNews, listNews } from '../src/services/publicNews.js';
 import { rejectedStories, restoreStory } from '../src/services/rejectedStories.js';
-import { generateArticle, saveArticle } from '../src/services/articleReview.js';
+import { generateArticle, saveArticle, articleInstructions } from '../src/services/articleReview.js';
+import { validateSchema } from '@novr/ingest';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIX 2 (2026-12-03): the article prompt must ALWAYS require every schema field,
+// even when `sufficient` is false. Without the explicit contract the model omits
+// headline/standfirst/sections for an insufficient source and `complete()` fails
+// schema validation with an LlmError instead of the clean Unprocessable.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('the article prompt always requires all schema fields (even when sufficient is false)', () => {
+  // The prompt must state the all-fields contract for sufficient=false …
+  assert.match(articleInstructions, /sufficient=false/i, 'names the insufficient case');
+  assert.match(
+    articleInstructions,
+    /ALWAYS be present|always return all/i,
+    'requires every field whatever the value of sufficient',
+  );
+  assert.match(articleInstructions, /empty array for sections|empty sections/i, 'specifies empty sections');
+});
+
+test('an insufficient stub LLM yields a clean Unprocessable, not a schema LlmError', async () => {
+  // Shadow reviewRecord's query so the test needs no database. The row is a clean,
+  // eligible, non-arrest record with no draft yet.
+  const row = {
+    id: 'ev-insufficient',
+    title: 'Records audit at two libraries',
+    publishedAt: new Date(),
+    articleVersion: 0,
+    cyberRegion: 'AF',
+    articleRegion: null,
+    articleApprovedAt: null,
+    articleDraft: null,
+    articlePublished: null,
+    articleEvidence: null,
+    photos: [],
+    canonicalUrl: null,
+    body: null,
+    eventType: null,
+    summary: null,
+    whatItMeans: null,
+    sources: [],
+  };
+  const realFindFirst = prisma.npEvent?.findFirst;
+  prisma.npEvent = { ...(prisma.npEvent ?? {}), findFirst: async () => row };
+  try {
+    // The stub LLM's output MATCHES the JSON schema (all required keys present,
+    // empty values) with sufficient=false — exactly what the restored prompt asks
+    // for. It must therefore reach the clean `Unprocessable`.
+    const output = { sufficient: false, headline: '', standfirst: '', sections: [] };
+    assert.equal(validateSchema(output, {
+      type: 'object',
+      properties: {
+        sufficient: { type: 'boolean' },
+        headline: { type: 'string' },
+        standfirst: { type: 'string' },
+        sections: { type: 'array', items: { type: 'object', properties: { heading: { type: 'string' }, paragraphs: { type: 'array', items: { type: 'string' } } }, required: ['heading', 'paragraphs'], additionalProperties: false } },
+      },
+      required: ['sufficient', 'headline', 'standfirst', 'sections'],
+      additionalProperties: false,
+    }).ok, true, 'the insufficient output satisfies the schema');
+
+    await assert.rejects(
+      generateArticle('ev-insufficient', 0, {
+        evidence: async () => ({ text: 'x'.repeat(700), source: 'Fixture', url: 'https://example.org/a' }),
+        llm: () => ({ complete: async () => output }),
+      }),
+      (err) => {
+        assert.equal(err.statusCode, 422, 'a clean Unprocessable, not an LlmError');
+        assert.equal(err.message, 'The source does not support a complete story.');
+        assert.notEqual(err.name, 'LlmError');
+        return true;
+      },
+    );
+  } finally {
+    if (realFindFirst === undefined) delete prisma.npEvent;
+    else prisma.npEvent = { ...prisma.npEvent, findFirst: realFindFirst };
+  }
+});
 
 test('a new article is private until approval and later changes cannot overwrite a newer draft', async (t) => {
   const id = randomUUID(),

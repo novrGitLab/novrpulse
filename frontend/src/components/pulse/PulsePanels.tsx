@@ -81,6 +81,7 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
         kind: 'production',
         segments: res?.segments ?? [],
         articleSummary: res?.articleSummary ?? null,
+        articlePass: res?.articlePass ?? null,
       });
       setConfirmOpen(false);
       onPublished?.(res);
@@ -136,13 +137,25 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
               Test sent to {result.to}
             </p>
           )}
-          {result?.kind === 'production' && (
+          {result?.kind === 'production' && result.articlePass === 'failed' && (
+            <div role="status" className="rounded-md bg-warning/10 px-3 py-2 text-[13px] text-foreground">
+              <p className="flex items-center gap-2">
+                <Info className="h-4 w-4 shrink-0" />
+                The briefing has been sent to {selectedSegmentName}, but the website articles could not be published. Stories fell back to their publisher links.
+              </p>
+            </div>
+          )}
+          {result?.kind === 'production' && result.articlePass !== 'failed' && (
             <div role="status" className="rounded-md bg-success/10 px-3 py-2 text-[13px] text-success">
               <p className="flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 The briefing has been sent to {selectedSegmentName}.
               </p>
-              {result.articleSummary ? (
+              {result.articlePass === 'skipped' ? (
+                <p className="mt-1 pl-6 text-[12.5px] text-muted-foreground">
+                  Only administrators can publish full articles to the website, so no stories were published.
+                </p>
+              ) : result.articleSummary ? (
                 <p className="mt-1 pl-6 text-[12.5px] text-muted-foreground">
                   Full articles on the website: {result.articleSummary.published} published
                   {result.articleSummary.skipped > 0 && `, ${result.articleSummary.skipped} skipped`}

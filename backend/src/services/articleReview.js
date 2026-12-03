@@ -67,6 +67,8 @@ Style and structure:
 - Plain, professional English. No bullet lists, no meta-commentary, no generic security advice, no HTML.
 - If the source is a teaser, an access notice, or too thin for two distinct sections, set sufficient=false.
 
+Always return ALL of the required JSON fields, whatever the value of sufficient: the keys "sufficient", "headline", "standfirst" and "sections" must ALWAYS be present. When sufficient=false, return empty strings for headline and standfirst and an empty array for sections (do NOT omit the keys, and do NOT add any other keys).
+
 Return JSON: {"sufficient":true,"headline":"...","standfirst":"...","sections":[{"heading":"...","paragraphs":["..."]}]}`;
 
 export function validateArticle(value, evidence) {

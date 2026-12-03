@@ -324,7 +324,7 @@ describe('briefing publish: production send', () => {
     });
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
     );
 
     assert.equal(statusCode, 200);
@@ -362,7 +362,7 @@ describe('briefing publish: production send', () => {
     });
 
     const { error } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-empty'] } }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-empty'] } }),
     );
 
     assert.ok(error);
@@ -437,7 +437,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'user-9' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'user-9', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200);
@@ -473,7 +473,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200);
@@ -495,7 +495,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
     assert.equal(payload.articleSummary.published, 1);
     assert.equal(payload.articleSummary.skipped, 1);
@@ -520,7 +520,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     };
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200, 'the send still succeeds');
@@ -562,7 +562,7 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
     try {
       stubFetch(stubCampaign);
       const { statusCode, payload } = await withPrisma(store, () =>
-        call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+        call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
       );
 
       assert.equal(statusCode, 200);
@@ -611,7 +611,7 @@ describe('briefing publish: ordering + per-story links', () => {
     });
 
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
 
     assert.equal(statusCode, 200);
@@ -639,7 +639,7 @@ describe('briefing publish: ordering + per-story links', () => {
       throw new Error(`unexpected ${path}`);
     });
     const { payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
     assert.equal(payload.articleSummary.published, 1);
     assert.equal(payload.articleSummary.skipped, 1);
@@ -666,7 +666,7 @@ describe('briefing publish: ordering + per-story links', () => {
     };
     stubFetch(stubCampaign);
     await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
     const body = calls.find((c) => c.path === '/campaigns').body.body;
     assert.ok(body.includes(publicOrigin + '/news/ev-8'), 'the NovrPulse article link is present');
@@ -685,7 +685,7 @@ describe('briefing publish: ordering + per-story links', () => {
     };
     stubFetch(stubCampaign);
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
     assert.equal(statusCode, 200, 'the send still succeeds');
     assert.equal(payload.sent, true);
@@ -704,7 +704,7 @@ describe('briefing publish: ordering + per-story links', () => {
     };
     stubFetch(stubCampaign);
     const { statusCode, payload } = await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
     );
     assert.equal(statusCode, 200, 'the send still succeeds');
     assert.equal(payload.sent, true);
@@ -713,6 +713,38 @@ describe('briefing publish: ordering + per-story links', () => {
     const body = calls.find((c) => c.path === '/campaigns').body.body;
     assert.ok(!body.includes(publicOrigin + '/news/'), 'no /news/ link when the pass failed');
     assert.ok(body.includes('https://publisher.example/ev-8'), 'the story falls back to the publisher link');
+  });
+
+  // AUTHZ (security fix 2026-12-03): publishing a full public article is ADMIN-only
+  // (`/articles/:id/publish` requires ADMIN). Because the article pass publishes as
+  // a side effect of sending, a non-ADMIN (e.g. SENDER) must NOT run it.
+  test('a SENDER send skips the pass, publishes nothing, and uses publisher links', async () => {
+    const store = eventStore();
+    // The seam would publish if it ran — but it must never be invoked for a SENDER.
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const generated = new Set();
+    const saved = [];
+    const deps = {
+      isEligible: async () => true,
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async (id) => { saved.push(id); },
+    };
+    stubFetch(stubCampaign);
+
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'sender-1', role: 'SENDER' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+
+    assert.equal(statusCode, 200, 'the email still goes out');
+    assert.equal(payload.sent, true);
+    assert.equal(payload.articlePass, 'skipped', 'the pass is skipped for a non-ADMIN');
+    assert.deepEqual(payload.articleSummary, { published: 0, skipped: 0, failed: 0 });
+    assert.deepEqual(payload.articles, []);
+    assert.deepEqual(saved, [], 'no article was published for a SENDER');
+    const body = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(!body.includes(publicOrigin + '/news/'), 'a SENDER send emits NO /news/ links');
+    assert.ok(body.includes('https://publisher.example/ev-8'), 'stories use publisher fallback links');
   });
 });
 
@@ -735,7 +767,7 @@ describe('briefing publish: renderer parity', () => {
 
     // 2. What the publish send puts in the campaign body.
     await withPrisma(store, () =>
-      call(publishBriefing, { user: { id: 'u' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
     );
     const sendHtml = calls.find((c) => c.path === '/campaigns').body.body;
 

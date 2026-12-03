@@ -423,7 +423,15 @@ export async function getBriefing(req, res) {
  * Load a briefing with the sections/items/events needed to render its email,
  * or throw 404. Used by BOTH the preview endpoint and the publish endpoint so
  * the preview and the sent email are built from the same query and the same
- * renderer (they must be byte-identical — owner requirement 2026-11-25).
+ * renderer.
+ *
+ * NOTE (2026-12-03): the preview and the sent email are NOT byte-identical for
+ * event-bearing briefings. The preview endpoint has no publish information, so it
+ * renders the site link (`/news/{id}`) OPTIMISTICALLY; the production send runs
+ * the article pass first and renders the site link only for events the pass
+ * actually published, falling back to the publisher link otherwise. For
+ * manual-only briefings (no linked events) no site link exists either way, so
+ * preview and send remain identical.
  */
 async function loadBriefingForRender(id) {
   const briefing = await prisma.briefing.findUnique({
@@ -441,8 +449,10 @@ async function loadBriefingForRender(id) {
 
 /**
  * Render a loaded briefing through the email template. THE single render path —
- * the preview endpoint and the publish send both call this, so the preview and
- * the sent email are byte-identical.
+ * the preview endpoint and the publish send both call this. They are NOT
+ * byte-identical for event-bearing briefings: the preview has no publish
+ * information and shows the site link optimistically, while the send passes the
+ * set of events the article pass actually published (see `loadBriefingForRender`).
  */
 function renderBriefingHtml(briefing, { publishedEventIds } = {}) {
   return renderBriefingPreview({
@@ -682,9 +692,28 @@ async function recordPublication(briefingId, { kind, html, segments, recipientSu
  *     synchronous with respect to the send, the response carries `articlePass:
  *     'completed'` (or `'failed'` on a total failure) plus `articles` /
  *     `articleSummary`. See `autoPublishBriefingArticles` for the per-story results.
+ *  7. AUTHORIZATION (security fix 2026-12-03): the pass publishes FULL public
+ *     articles, which is an ADMIN-only capability (`POST /articles/:id/publish`
+ *     requires ADMIN). This handler runs behind `requireAuth` only, so a non-ADMIN
+ *     caller (e.g. SENDER) could otherwise cause public articles by sending. The
+ *     pass is therefore gated on `req.user.role === 'ADMIN'`:
+ *       - ADMIN: the pass runs inline (PASS → RENDER → SEND) as above.
+ *       - non-ADMIN: the pass is SKIPPED entirely (`articlePass: 'skipped'`),
+ *         nothing is written to the public site, and the email is rendered with
+ *         publisher fallback links (no `/news/` links are emitted).
+ *     The role is read from the session, never the request body.
+ *
+ * TRADE-OFF (documented 2026-12-03): the order is PASS → RENDER → SEND. If the
+ * send fails AFTER the pass has published one or more articles, those articles
+ * are already live on the public site. They are NOT rolled back (they are valid
+ * public articles) — instead the failure path logs a `send failed after article
+ * publish — these articles are live without an email` reconcile marker naming
+ * `publishedArticleEventIds`, so the desk can re-send or un-publish deliberately.
  *
  * TEST SEAM: tests inject `req.briefingArticleDeps` to drive the pass
  * deterministically; in production the default deps run the same pass inline.
+ * Tests must set the acting user to an ADMIN (`req.user.role === 'ADMIN'`) for the
+ * pass to run; a test that omits the role exercises the skip path.
  */
 export async function publishBriefing(req, res) {
   const value = await validate(publishBriefingSchema, req.body);
@@ -752,19 +781,37 @@ export async function publishBriefing(req, res) {
   // is rendered every `{publicOrigin}/news/{id}` link points at a live article.
   // The pass never throws for a single story; a catastrophic failure is caught
   // here so the send can still proceed (stories fall back to publisher links).
+  //
+  // AUTHORIZATION (security fix 2026-12-03): publishing a FULL web article is
+  // ADMIN-only (`/articles/:id/publish` requires ADMIN). Because this pass
+  // publishes articles as a side effect of sending, it must NOT run for a
+  // non-ADMIN caller. A SENDER may still send the briefing, but for them the pass
+  // is SKIPPED entirely and the email is rendered with publisher fallback links
+  // (no `/news/` links), so nothing is published to the public site. The decision
+  // is made server-side from the session role, never from the request body.
   const actorId = req.user?.id ?? null;
+  const isAdmin = req.user?.role === 'ADMIN';
   let articleResult;
   let articlePass = 'completed';
-  try {
-    articleResult = await autoPublishBriefingArticles(briefing, actorId, req.briefingArticleDeps ?? {});
-    logger.info({ briefingId: briefing.id, ...articleResult.summary }, 'briefing articles published');
-  } catch (error) {
-    articlePass = 'failed';
+  if (!isAdmin) {
+    articlePass = 'skipped';
     articleResult = { articles: [], summary: { published: 0, skipped: 0, failed: 0 } };
-    logger.error(
-      { briefingId: briefing.id, err: error?.message },
-      'briefing article pass failed — sending with publisher fallback links',
+    logger.info(
+      { briefingId: briefing.id, actorId, role: req.user?.role ?? null },
+      'briefing article pass skipped — only ADMIN may publish to the public site',
     );
+  } else {
+    try {
+      articleResult = await autoPublishBriefingArticles(briefing, actorId, req.briefingArticleDeps ?? {});
+      logger.info({ briefingId: briefing.id, ...articleResult.summary }, 'briefing articles published');
+    } catch (error) {
+      articlePass = 'failed';
+      articleResult = { articles: [], summary: { published: 0, skipped: 0, failed: 0 } };
+      logger.error(
+        { briefingId: briefing.id, err: error?.message },
+        'briefing article pass failed — sending with publisher fallback links',
+      );
+    }
   }
   const publishedEventIds = publishedEventIdsFrom(articleResult);
 
@@ -800,6 +847,20 @@ export async function publishBriefing(req, res) {
         where: { id: briefing.id, publishedAt: null },
         data: { sendingAt: null },
       });
+    // The article pass has ALREADY run and published articles to the public site
+    // (PASS → RENDER → SEND). We deliberately do NOT roll those back: they are
+    // valid public articles. But the send failed, so they are now live WITHOUT an
+    // accompanying email. Log a reconcile marker naming exactly what went live so
+    // the desk can follow up (re-send, or un-publish) — this trade-off is
+    // documented on `publishBriefing`.
+    const publishedArticleEventIds = (articleResult.articles ?? [])
+      .filter((a) => a.status === 'published' || (a.status === 'skipped' && a.reason === 'already published'))
+      .map((a) => a.eventId)
+      .filter(Boolean);
+    logger.error(
+      { briefingId: briefing.id, publishedArticleEventIds, err: sendError.message },
+      'send failed after article publish — these articles are live without an email',
+    );
     // Fail loudly and honestly: 502 with the provider message; the briefing is
     // NOT marked published.
     throw BadGateway(`Could not send the briefing: ${sendError.message}`, {
