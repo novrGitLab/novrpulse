@@ -558,7 +558,7 @@ describe('QA publish flow: injection in source text', () => {
     const deps = draftDeps();
     stubFetch(stubCampaign('cmp-inj'));
 
-    const { statusCode, payload } = await withPrisma(store, () =>
+    const { statusCode } = await withPrisma(store, () =>
       call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-1'] }, briefingArticleDeps: deps }),
     );
     assert.equal(statusCode, 200, 'the render/send survives an injected source body');

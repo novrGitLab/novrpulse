@@ -857,10 +857,20 @@ export async function publishBriefing(req, res) {
       .filter((a) => a.status === 'published' || (a.status === 'skipped' && a.reason === 'already published'))
       .map((a) => a.eventId)
       .filter(Boolean);
-    logger.error(
-      { briefingId: briefing.id, publishedArticleEventIds, err: sendError.message },
-      'send failed after article publish — these articles are live without an email',
-    );
+    // Only alarm when something is actually live without an email. When the pass
+    // published nothing (non-ADMIN skip, catastrophic failure, or zero published)
+    // there is nothing to reconcile, so log a calm note instead.
+    if (publishedArticleEventIds.length > 0) {
+      logger.error(
+        { briefingId: briefing.id, publishedArticleEventIds, err: sendError.message },
+        'send failed after article publish — these articles are live without an email',
+      );
+    } else {
+      logger.warn(
+        { briefingId: briefing.id, err: sendError.message },
+        'briefing send failed — no articles were published, nothing to reconcile',
+      );
+    }
     // Fail loudly and honestly: 502 with the provider message; the briefing is
     // NOT marked published.
     throw BadGateway(`Could not send the briefing: ${sendError.message}`, {

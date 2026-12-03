@@ -773,6 +773,47 @@ describe('briefing publish: renderer parity', () => {
 
     assert.equal(sendHtml, previewHtml, 'the sent email is byte-identical to the preview');
   });
+
+  // DIVERGENCE (2026-12-03): for an EVENT-BEARING story that the article pass does
+  // NOT publish into a site article, the preview shows the site link OPTIMISTICALLY
+  // (the preview endpoint has no publish information) while the sent email falls
+  // back to the publisher link. This pins the intended divergence so a future change
+  // cannot silently re-add optimistic send links.
+  test('an event-bearing un-published story links to /news/ in the preview but to the publisher in the sent email', async () => {
+    const store = eventStore();
+    // ev-7 is ineligible → skipped → NOT on the site; ev-8 publishes.
+    const draft = { headline: 'Full headline', standfirst: 'A standfirst.', sections: [{ heading: 'H', paragraphs: ['P'] }] };
+    const generated = new Set();
+    const deps = {
+      isEligible: async (id) => id === 'ev-8',
+      reviewRecord: async (id) => ({ articleVersion: generated.has(id) ? 1 : 0, articleDraft: generated.has(id) ? draft : null, cyberRegion: 'NG' }),
+      generateArticle: async (id) => { generated.add(id); return { version: 1 }; },
+      saveArticle: async () => {},
+    };
+    stubFetch((path) => {
+      if (path === '/campaigns') return { id: 'cmp-diverge' };
+      if (path === '/campaigns/cmp-diverge/send') return { success: true, data: {} };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    // 1. Preview: the site link is optimistic for the un-published ev-7 story.
+    const previewRes = await withPrisma(store, () => call(previewBriefing, { params: { id: 'br-1' } }));
+    const previewHtml = previewRes.payload.html;
+    assert.ok(previewHtml.includes(publicOrigin + '/news/ev-7'), 'the preview optimistically shows a /news/ link');
+    assert.ok(previewHtml.includes('Read the full story on NovrPulse'), 'the preview labels the optimistic site link');
+
+    // 2. Send: ev-7's article was NOT published, so the email uses the publisher link.
+    await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] }, briefingArticleDeps: deps }),
+    );
+    const sendHtml = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(!sendHtml.includes(publicOrigin + '/news/ev-7'), 'the sent email has NO /news/ link for the un-published story');
+    assert.ok(sendHtml.includes('https://publisher.example/ev-7'), 'the sent email falls back to the publisher link');
+    // The published ev-8 story still gets its site link in the send.
+    assert.ok(sendHtml.includes(publicOrigin + '/news/ev-8'), 'the published story keeps its /news/ link');
+
+    assert.notEqual(sendHtml, previewHtml, 'preview and send intentionally diverge for un-published event-bearing stories');
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

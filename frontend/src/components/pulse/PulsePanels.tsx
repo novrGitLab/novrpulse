@@ -5,6 +5,7 @@ import { Badge, Button, EmptyState, InfoTip, Input, Label, Skeleton } from '../u
 import { Modal } from '../ui/Modal';
 import { usePreviewBriefing, usePublishBriefing } from '../../hooks/briefingQueries';
 import { useSegments } from '../../hooks/queries';
+import { useAuth } from '../../hooks/useAuth';
 import {
   useSupportingEvents, useSupportingOpportunities, useSupportingForumTopics,
   useCreateSupporting, useDeleteSupporting,
@@ -15,6 +16,10 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
   const publish = usePublishBriefing(briefingId);
   const { mutate: runPreview, reset } = preview;
   const { data: segments = [] } = useSegments();
+  const { user } = useAuth();
+  // Only ADMIN callers publish full articles to the website (the backend pass is
+  // ADMIN-gated); for anyone else the confirm copy must not promise publishing.
+  const canPublish = user?.role === 'ADMIN';
 
   const [testEmail, setTestEmail] = useState('');
   const [segmentId, setSegmentId] = useState('');
@@ -192,9 +197,9 @@ export function PulsePreviewModal({ open, onClose, briefing, publishMode = false
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2.5">
               <span className="text-[13px] text-foreground">
                 Send this briefing to {selectedSegmentName}
-                {articleCount > 0
+                {canPublish && articleCount > 0
                   ? ` and publish ${articleCount} full article${articleCount === 1 ? '' : 's'} to the website`
-                  : ' and publish its stories to the website'}
+                  : ''}
                 ? This emails real subscribers.
               </span>
               <div className="flex items-center gap-2">
