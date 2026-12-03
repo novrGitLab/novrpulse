@@ -6,6 +6,7 @@ import { NotFound, AppError } from '../../utils/AppError.js';
 import { recordJudgement } from './judgements.js';
 import { createEventBoundDraft, findLiveItem, serializeItem } from '../../controllers/publishController.js';
 import { pillarSlots, pillarPurpose, pillarDepthNote, isRewritePillar, NEWS_DERIVED_PILLARS } from './pillarShapes.js';
+import { assertPillarRegion } from './pillarRules.js';
 import { findPersonLikeNames, knownNonPersonTokens } from './project/templates/f7.js';
 
 /**
@@ -285,13 +286,19 @@ export function buildRewriteSystem(functionId, opts = {}) {
   const extra = functionId === 7
     ? '\nThis is a PUBLIC Breaking News piece: NEVER include the name of an arrestee, suspect, or any individual; NEVER use pre-conviction labels (fraudster, culprit, scammer, criminal, guilty, hacker). Refer to people by role or sector only, and attribute every allegation to the agency or outlet that made it.'
     : '';
+  // Belt: 01 (Regulatory Impact) is Nigeria-only. The write guard rejects a
+  // non-NG event before the model is called; this line steers the model away
+  // from fabricating a Nigerian regulatory-impact piece from a foreign source.
+  const regulatory = functionId === 1
+    ? '\nRegulatory Impact is Nigeria-only \u2014 if the source is not a Nigerian regulator, do not write a Nigerian regulatory-impact piece.'
+    : '';
   const depthNote = opts.depthNote ?? pillarDepthNote(functionId);
   const depth = depthNote ? `\n${depthNote}\n${DEPTH_COMMON_RULES}` : '';
   const region = `\n${regionFramingLine(opts.cyberRegion)}`;
   return `You are the lead editor of NovrPulse, a Nigerian cybersecurity briefing.
 
 Rewrite the SOURCE TEXT below into an ORIGINAL briefing item for one section. Use your OWN wording: NEVER copy or closely paraphrase sentences from the source. Attribute every claim to the source outlet ("according to <source>").
-${region}
+${region}${regulatory}
 Fill EXACTLY these slots, in this order:
 ${slotList}
 ${depth}
@@ -437,6 +444,16 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
   });
   if (!row) throw NotFound('Pulse event not found');
 
+  // NG-ONLY WRITE GUARD (Regulatory Impact, functionId 1): the section covers
+  // ONLY Nigerian regulators, so a foreign (GLOBAL/AF/anything-but-NG) event may
+  // not be rewritten into a 01 draft. FAIL-CLOSED: a null (UNCLASSIFIED) region
+  // is rejected too — never assume an unclassified story is Nigerian. This runs
+  // BEFORE the idempotent reuse so no foreign 01 draft is ever returned/written.
+  // The rule is the SHARED `pillarRules.assertPillarRegion` (single source of
+  // truth, also used by the from-event / manual write paths and the approve gate;
+  // 422 everywhere for this rule).
+  assertPillarRegion(functionId, row.cyberRegion);
+
   // Idempotency (default path): a live draft for this (event, function) is
   // reused WITHOUT an LLM call. Mirrors from-event exactly. A regenerate request
   // deliberately falls through so a fresh draft can replace the existing body.
@@ -567,13 +584,41 @@ export const RECOMMEND_SCHEMA = {
 
 /** Build the recommend system prompt for a section (limit = max picks). */
 export function buildRecommendSystem(functionId, limit = 4) {
+  // Section 01 (Regulatory Impact) is NIGERIA-ONLY: it must consider only
+  // Nigerian regulators / Nigerian-government bodies, never a foreign one. This
+  // is a HARD restriction, not the general NG tie-break preference below. When no
+  // Nigerian-regulator story is present the section returns no picks.
+  const nigeriaOnly =
+    functionId === 1
+      ? `
+
+THIS SECTION IS NIGERIA-ONLY: section 01 (Regulatory Impact) covers ONLY a NIGERIAN regulator or Nigerian-government body (e.g. NCC, NDPC, NITDA, CBN, ngCERT, NPF-CCC, SEC Nigeria). A candidate tagged AF or GLOBAL, or one clearly about a FOREIGN regulator, must NOT be picked for this section. If no candidate is about a Nigerian regulator/Nigerian-government body, return {"picks":[]} — do NOT substitute a foreign regulator.`
+      : '';
+
   return `You are the commissioning editor of NovrPulse, a Nigerian cybersecurity briefing.
 
 The section is: ${pillarPurpose(functionId)}.
 
-Each candidate carries a REGION tag: NG (Nigeria), AF (Africa), GLOBAL, or UNCLASSIFIED. NIGERIA IS THE PRIORITY TIER: when two candidates fit the section equally well, PREFER the one tagged NG, then AF, then GLOBAL. Do not pick a weaker story merely because it is Nigerian — prefer NG only to break a tie in fit.
+Each candidate carries a REGION tag: NG (Nigeria), AF (Africa), GLOBAL, or UNCLASSIFIED. NIGERIA IS THE PRIORITY TIER: when two candidates fit the section equally well, PREFER the one tagged NG, then AF, then GLOBAL. Do not pick a weaker story merely because it is Nigerian — prefer NG only to break a tie in fit.${nigeriaOnly}
 
 From the numbered candidate stories, pick the best fit(s) for this section. Return STRICT JSON: {"picks":[{"index":<number>,"reason":"<short reason>","confidence":<0..1>}]}. Pick UP TO ${limit} stories — only those that genuinely fit; if fewer genuinely fit, return fewer; if none fit, return {"picks":[]}. reason must be at most 160 characters.`;
+}
+
+/**
+ * For section 01 (Regulatory Impact, Nigeria-only) narrow the candidate list sent
+ * to the model to NG-region candidates. Every other section passes its candidates
+ * through UNCHANGED. This is a belt-and-braces filter behind the prompt
+ * restriction in `buildRecommendSystem`, so a foreign regulator can never be
+ * recommended for 01 even if the model ignores the instruction. The filter is
+ * region-based (NG only); an unclassified candidate is NOT admitted for 01.
+ *
+ * @param {number} functionId
+ * @param {Array<{cyberRegion:(string|null)}>} candidates
+ * @returns {Array<{cyberRegion:(string|null)}>}
+ */
+export function recommendCandidatesForSection(functionId, candidates) {
+  if (functionId !== 1) return candidates;
+  return candidates.filter((c) => c?.cyberRegion === 'NG');
 }
 
 /**
@@ -749,10 +794,15 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
   // Only the most recent N candidates go to the model (newest-first order from
   // recommendCandidates). The full set is kept for the judgement scenario.
   const forModel = candidates.slice(0, RECOMMEND_LLM_MAX_CANDIDATES);
-  const prompt = buildRecommendPrompt(forModel);
 
   const recommendations = [];
   for (const functionId of functionIds) {
+    // Section 01 (Regulatory Impact) is Nigeria-only: pass it ONLY NG-region
+    // candidates. All other sections get `forModel` UNCHANGED. The per-section
+    // candidate list is used for BOTH the prompt and pick-index resolution so the
+    // model's 1-based indices stay aligned with the candidates it actually saw.
+    const sectionCandidates = recommendCandidatesForSection(functionId, forModel);
+    const prompt = buildRecommendPrompt(sectionCandidates);
     let picks = [];
     try {
       const out = await client.complete({
@@ -764,7 +814,7 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
       const rawPicks = Array.isArray(out?.picks) ? out.picks.slice(0, limit) : [];
       // NG-first: re-order the model's picks so NG candidates sort before AF then
       // GLOBAL among equal fit scores (a stable secondary sort — never a filter).
-      picks = orderPicksNigeriaFirst(rawPicks, forModel);
+      picks = orderPicksNigeriaFirst(rawPicks, sectionCandidates);
     } catch (err) {
       // A provider hiccup (non-JSON, timeout) must NOT 500 the whole request —
       // return the section with no picks plus a typed error the UI can show.
@@ -778,7 +828,7 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
 
     const judgements = [];
     for (const pick of picks) {
-      const candidate = forModel[Number(pick.index) - 1];
+      const candidate = sectionCandidates[Number(pick.index) - 1];
       if (!candidate) continue;
       const row = await recordJudgement({
         kind: 'recommend',
@@ -787,7 +837,7 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
         scenario: {
           functionId,
           sectionPurpose: pillarPurpose(functionId),
-          candidates: candidates.map((c, i) => ({ index: i + 1, title: c.title })),
+          candidates: sectionCandidates.map((c, i) => ({ index: i + 1, title: c.title })),
         },
         decision: 'recommended',
         confidence: typeof pick.confidence === 'number' ? pick.confidence : null,
@@ -829,6 +879,7 @@ export default {
   regionFramingLine,
   buildRecommendSystem,
   buildRecommendPrompt,
+  recommendCandidatesForSection,
   orderPicksNigeriaFirst,
   REWRITE_PROMPT_VERSION,
   RECOMMEND_PROMPT_VERSION,

@@ -13,6 +13,7 @@ import {
   regionFramingLine,
   buildRecommendPrompt,
   buildRecommendSystem,
+  recommendCandidatesForSection,
   orderPicksNigeriaFirst,
   RECOMMEND_PROMPT_VERSION,
   REWRITE_PROMPT_VERSION,
@@ -430,6 +431,182 @@ describe('aiDraft — recommend NG-first ordering', () => {
     const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 3, llm }));
     const ids = out.recommendations[0].judgements.map((j) => j.eventId);
     assert.deepEqual(ids, ['e2', 'e3', 'e1'], 'NG first, then AF, then GLOBAL');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recommend — section 01 (Regulatory Impact) is NIGERIA-ONLY
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('aiDraft — section 01 (Regulatory Impact) is Nigeria-only', () => {
+  test('the 01 purpose states the Nigerian-regulator scope', () => {
+    const purpose = pillarPurpose(1);
+    assert.match(purpose, /NIGERIAN regulator/i);
+    assert.match(purpose, /foreign regulator/i);
+  });
+
+  test('buildRecommendSystem(1) adds the NG-only restriction; other sections do not', () => {
+    const one = buildRecommendSystem(1, 4);
+    assert.match(one, /NIGERIA-ONLY/i);
+    assert.match(one, /NIGERIAN regulator or Nigerian-government body/i);
+    assert.match(one, /must NOT be picked/i);
+    assert.match(one, /return \{"picks":\[\]\}/, 'no foreign substitute');
+
+    // The general NG tie-break rule stays intact for other sections, and the
+    // 01-only restriction must NOT leak into them.
+    for (const fn of [4, 7, 8]) {
+      const system = buildRecommendSystem(fn, 4);
+      assert.ok(/PRIORITY TIER/i.test(system), `fn${fn} keeps the NG tie-break`);
+      assert.ok(!/NIGERIA-ONLY/i.test(system), `fn${fn} has no 01-only restriction`);
+    }
+  });
+
+  test('recommendCandidatesForSection filters fn1 to NG only; other sections untouched', () => {
+    const candidates = [
+      { id: 'ng', cyberRegion: 'NG' },
+      { id: 'af', cyberRegion: 'AF' },
+      { id: 'g', cyberRegion: 'GLOBAL' },
+      { id: 'u', cyberRegion: null },
+    ];
+    assert.deepEqual(
+      recommendCandidatesForSection(1, candidates).map((c) => c.id),
+      ['ng'],
+    );
+    assert.deepEqual(recommendCandidatesForSection(7, candidates), candidates, 'fn7 unchanged');
+  });
+
+  test('fn1: only the NG candidate is offered to the model, so a foreign story is never picked', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'foreign', title: 'Ghana CSA directive', publishedAt: new Date(now), cyberRegion: 'GLOBAL' }),
+        event({ id: 'ng', title: 'NCC directive to operators', publishedAt: new Date(now - 60_000), cyberRegion: 'NG' }),
+      ],
+    });
+    // The model is willing to pick BOTH, but it only ever SEES the NG candidate
+    // (the code filter removed the foreign one), so index 1 resolves to 'ng'.
+    const llm = stubLlm({
+      picks: [
+        { index: 1, reason: 'ng', confidence: 0.9 },
+        { index: 2, reason: 'foreign', confidence: 0.9 },
+      ],
+    });
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [1], limit: 3, llm }));
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['ng']);
+    // The prompt the model saw carried ONLY the NG candidate.
+    assert.ok(llm.calls[0].prompt.includes('NCC directive to operators'));
+    assert.ok(!llm.calls[0].prompt.includes('Ghana CSA directive'));
+  });
+
+  test('fn1: when ONLY a foreign regulator is present, the pick is dropped (no foreign pick)', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'foreign', title: 'Ghana CSA directive', publishedAt: new Date(now), cyberRegion: 'GLOBAL' }),
+        event({ id: 'af', title: 'Kenya KE-CIRT advisory', publishedAt: new Date(now - 60_000), cyberRegion: 'AF' }),
+      ],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'foreign', confidence: 0.9 }] });
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [1], limit: 3, llm }));
+    assert.deepEqual(out.recommendations[0].judgements, [], 'no foreign regulator is picked for 01');
+    assert.ok(!llm.calls[0].prompt.includes('Ghana CSA directive'));
+    assert.ok(!llm.calls[0].prompt.includes('Kenya KE-CIRT advisory'));
+  });
+
+  test('fn7 (Breaking News) is unaffected: foreign + NG candidates both remain eligible', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'foreign', title: 'Ghana CSA directive', publishedAt: new Date(now), cyberRegion: 'GLOBAL' }),
+        event({ id: 'ng', title: 'NCC directive to operators', publishedAt: new Date(now - 60_000), cyberRegion: 'NG' }),
+      ],
+    });
+    // fn7 does NOT filter: the model sees both and both picks are recorded.
+    const llm = stubLlm({
+      picks: [
+        { index: 1, reason: 'foreign', confidence: 0.8 },
+        { index: 2, reason: 'ng', confidence: 0.9 },
+      ],
+    });
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 3, llm }));
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['ng', 'foreign']);
+    assert.ok(llm.calls[0].prompt.includes('Ghana CSA directive'));
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Rewrite — section 01 (Regulatory Impact) NG-only WRITE guard (review gate)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('aiDraft — rewrite 01 (Regulatory Impact) is NG-only on the write path', () => {
+  const fn01 = { headline: 'Regulator notice', slots: { Summary: 'S', Impact: 'I', Affected: 'A', Source: 'NCC.' }, summary: 'x' };
+
+  test('fn1 + a GLOBAL event is REJECTED with REGULATORY_IMPACT_NIGERIA_ONLY and writes nothing', async () => {
+    const store = makeStore({ events: [event({ cyberRegion: 'GLOBAL' })] });
+    const llm = stubLlm(fn01);
+    await assert.rejects(
+      withPrisma(store, () => rewriteEventToDraft({ eventId: 'evt-1', functionId: 1, editorId: 'e', llm })),
+      (err) => {
+        assert.equal(err.statusCode, 422);
+        assert.equal(err.code, 'REGULATORY_IMPACT_NIGERIA_ONLY');
+        return true;
+      },
+    );
+    assert.equal(store.items.length, 0, 'no 01 draft is written for a foreign event');
+    assert.equal(llm.calls.length, 0, 'the LLM is never called for a rejected foreign 01 rewrite');
+  });
+
+  test('fn1 + an AF event is REJECTED (fail-closed)', async () => {
+    const store = makeStore({ events: [event({ cyberRegion: 'AF' })] });
+    const llm = stubLlm(fn01);
+    await assert.rejects(
+      withPrisma(store, () => rewriteEventToDraft({ eventId: 'evt-1', functionId: 1, editorId: 'e', llm })),
+      (err) => err.statusCode === 422 && err.code === 'REGULATORY_IMPACT_NIGERIA_ONLY',
+    );
+    assert.equal(store.items.length, 0);
+  });
+
+  test('fn1 + a null (UNCLASSIFIED) region is REJECTED (fail-closed)', async () => {
+    const store = makeStore({ events: [event({ cyberRegion: null })] });
+    const llm = stubLlm(fn01);
+    await assert.rejects(
+      withPrisma(store, () => rewriteEventToDraft({ eventId: 'evt-1', functionId: 1, editorId: 'e', llm })),
+      (err) => err.statusCode === 422 && err.code === 'REGULATORY_IMPACT_NIGERIA_ONLY',
+    );
+    assert.equal(store.items.length, 0);
+  });
+
+  test('fn1 + an NG event IS drafted', async () => {
+    const store = makeStore({ events: [event({ cyberRegion: 'NG' })] });
+    const llm = stubLlm(fn01);
+    const out = await withPrisma(store, () =>
+      rewriteEventToDraft({ eventId: 'evt-1', functionId: 1, editorId: 'e', llm }),
+    );
+    assert.equal(out.existed, false);
+    assert.equal(store.items.length, 1, 'an NG 01 event is drafted');
+    assert.equal(store.items[0].functionId, 1);
+  });
+
+  test('fn7 + a GLOBAL event is NOT blocked (other pillars unchanged)', async () => {
+    const store = makeStore({ events: [event({ cyberRegion: 'GLOBAL' })] });
+    const llm = stubLlm({ headline: 'H', slots: { 'What happened': 'W', 'Who is affected': 'A', Where: 'L', Source: 'S' } });
+    const out = await withPrisma(store, () =>
+      rewriteEventToDraft({ eventId: 'evt-1', functionId: 7, editorId: 'e', llm }),
+    );
+    assert.equal(out.existed, false);
+    assert.equal(store.items.length, 1, 'fn7 is unaffected by the 01 NG-only rule');
+    assert.equal(store.items[0].functionId, 7);
+  });
+
+  test('buildRewriteSystem(1) carries the Nigeria-only sentence; other pillars do not', () => {
+    const one = buildRewriteSystem(1, { cyberRegion: 'GLOBAL' });
+    assert.match(one, /Regulatory Impact is Nigeria-only/i);
+    for (const fn of [2, 3, 4, 7, 8]) {
+      assert.ok(
+        !/Regulatory Impact is Nigeria-only/i.test(buildRewriteSystem(fn, { cyberRegion: 'GLOBAL' })),
+        `fn${fn} must not carry the 01-only sentence`,
+      );
+    }
   });
 });
 

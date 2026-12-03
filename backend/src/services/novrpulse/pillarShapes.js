@@ -44,7 +44,8 @@ export const PILLAR_SHAPES = {
       'Action to consider',
       'Source & page ref',
     ],
-    purpose: 'Turn a regulator notice or directive into "what this means for your organisation".',
+    purpose:
+      'Explain the regulatory impact of a NIGERIAN regulator or Nigerian-government body notice/directive (e.g. NCC, NDPC, NITDA, CBN, ngCERT, NPF-CCC, SEC Nigeria) — "what this means for a Nigerian organisation". Only Nigerian regulators/organisations; not foreign regulators.',
     depthNote:
       'Write each slot as 2\u20134 full sentences in a complete paragraph \u2014 not a fragment or a one-liner. Synthesise the ENTIRE source article (it is provided in full \u2014 use its detail), not just the title.',
   },

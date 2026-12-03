@@ -133,6 +133,9 @@ function benignEvent(overrides = {}) {
     body: 'Full article text, never surfaced directly.',
     canonicalUrl: 'https://reg.example/a',
     region: 'Abuja',
+    // Classification: this is a Nigerian regulator event, so it satisfies the
+    // 01 (Regulatory Impact) NG-only pillar rule enforced on this write path.
+    cyberRegion: 'NG',
     eventType: 'advisory',
     functions: [1],
     sources: [

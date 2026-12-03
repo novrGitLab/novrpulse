@@ -59,8 +59,8 @@ unknown-licence source is forbidden (policy §1).
 | 6 | EFCC | 7 | html | no | no-feed | no | unknown | no | No feed. Arrest items — defamation policy |
 | 7 | NPF-NCCC | 7 | html | blocked | blocked | no | unknown | no | 429; arrest items — defamation policy |
 | 8 | Cybersafe Foundation | 3, 6 | html | no | unverified | no | unknown | no | NGO; confirm URL/feed |
-| — | CSA Ghana | 1, 7 | html | no | no-feed | no | unknown | no | Home OK, no feed; West Africa |
-| — | KE-CIRT/CC | 1, 7 | rss | yes | **dead** | no | unknown | no | Feed froze 2021-03 — do not enable |
+| — | CSA Ghana | 7 | html | no | no-feed | no | unknown | no | Foreign regulator — not a Regulatory-Impact source; Home OK, no feed; West Africa |
+| — | KE-CIRT/CC | 7 | rss | yes | **dead** | no | unknown | no | Foreign regulator — not a Regulatory-Impact source; Feed froze 2021-03 — do not enable |
 | — | Africa CERT | 5, 8 | rss | yes | **dead** | no | unknown | no | Feed ~11 months stale — do not enable |
 | — | DefenseCERT | 3 | — | — | unverified | no | unknown | — | Public site unconfirmed; do not use for F3 |
 
