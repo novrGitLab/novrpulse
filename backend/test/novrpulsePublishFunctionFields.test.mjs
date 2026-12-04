@@ -9,19 +9,21 @@ import {
 } from '../src/controllers/publishController.js';
 
 // Per-item pillar fields + approval gates (owner spec 2026-11-24):
-//   * 01 Regulatory Impact — `regulatoryImpact` must be non-empty to approve.
+//   * 01 Regulatory Impact — `regulatoryImpact` must be non-empty to approve,
+//     AND the linked event must be NG-classified (section 01 is NG-only).
 //   * 05 Events — `eventDate` must exist and be ≥ now + 7 days to approve.
 //   * PATCH persists `regulatoryImpact` / `eventDate` alongside `body`.
 //
-// No live database: the shared Prisma singleton's `publishItem` delegate is
-// shadowed with an in-memory fake (the same pattern as the QA suite), so the
-// REAL controller path is exercised (which field it reads, when it writes).
+// No live database: the shared Prisma singleton's `publishItem` (and, for the
+// 01 NG-only gate, `npEvent`) delegates are shadowed with in-memory fakes (the
+// same pattern as the QA suite), so the REAL controller path is exercised.
 
-function makeStore(seedItems = []) {
+function makeStore(seedItems = [], seedEvents = []) {
   const items = seedItems.map((i) => ({
     approvedAt: null, rejectedAt: null, publishedAt: null, withdrawnAt: null,
     regulatoryImpact: null, eventDate: null, ...i,
   }));
+  const events = seedEvents.map((e) => ({ ...e }));
   let idSeq = 0;
   const publishItem = {
     async findUnique({ where }) {
@@ -40,16 +42,27 @@ function makeStore(seedItems = []) {
       return { ...row };
     },
   };
-  return { items, publishItem };
+  const npEvent = {
+    async findUnique({ where, select } = {}) {
+      const row = events.find((e) => e.id === where.id) ?? null;
+      if (!row) return null;
+      if (!select) return { ...row };
+      return Object.fromEntries(Object.keys(select).filter((k) => select[k]).map((k) => [k, row[k]]));
+    },
+  };
+  return { items, events, publishItem, npEvent };
 }
 
 async function withPrisma(store, fn) {
-  const had = Object.prototype.hasOwnProperty.call(prisma, 'publishItem');
+  const savedItem = { had: Object.prototype.hasOwnProperty.call(prisma, 'publishItem'), value: prisma.publishItem };
+  const savedEvent = { had: Object.prototype.hasOwnProperty.call(prisma, 'npEvent'), value: prisma.npEvent };
   Object.defineProperty(prisma, 'publishItem', { value: store.publishItem, configurable: true, writable: true });
+  Object.defineProperty(prisma, 'npEvent', { value: store.npEvent, configurable: true, writable: true });
   try {
     return await fn();
   } finally {
-    if (!had) delete prisma.publishItem;
+    if (!savedItem.had) delete prisma.publishItem;
+    if (!savedEvent.had) delete prisma.npEvent;
   }
 }
 
@@ -75,6 +88,7 @@ async function callController(fn, req) {
 
 after(() => {
   delete prisma.publishItem;
+  delete prisma.npEvent;
 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -97,6 +111,9 @@ function item05(overrides = {}) {
   return { ...item01(), id: 'pi-05', functionId: 5, ...overrides };
 }
 
+// A linked np_event for the 01 NG-only gate.
+const ngEvent = (over = {}) => ({ id: 'evt-01', cyberRegion: 'NG', ...over });
+
 // ─────────────────────────────────────────────────────────────────────────────
 // assertSectionRequirements — the pure gate.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -111,8 +128,34 @@ describe('section requirements: pure gate', () => {
     }
   });
 
-  test('01 with a non-empty regulatoryImpact passes', () => {
-    assert.doesNotThrow(() => assertSectionRequirements(item01({ regulatoryImpact: 'Affects NDPA 2023.' })));
+  test('01 with a non-empty regulatoryImpact AND an NG event passes', () => {
+    assert.doesNotThrow(() =>
+      assertSectionRequirements(item01({ regulatoryImpact: 'Affects NDPA 2023.' }), ngEvent()),
+    );
+  });
+
+  test('01 with a non-empty regulatoryImpact but a NON-NG event is refused with REGULATORY_IMPACT_NIGERIA_ONLY', () => {
+    for (const cyberRegion of ['GLOBAL', 'AF', null, undefined]) {
+      assert.throws(
+        () => assertSectionRequirements(item01({ regulatoryImpact: 'Affects NDPA 2023.' }), { id: 'evt-01', cyberRegion }),
+        (err) => err.statusCode === 422 && err.code === 'REGULATORY_IMPACT_NIGERIA_ONLY',
+        `cyberRegion=${cyberRegion}`,
+      );
+    }
+  });
+
+  test('01 with a non-empty regulatoryImpact but a MISSING event is refused (fail-closed)', () => {
+    assert.throws(
+      () => assertSectionRequirements(item01({ regulatoryImpact: 'Affects NDPA 2023.' }), null),
+      (err) => err.statusCode === 422 && err.code === 'REGULATORY_IMPACT_NIGERIA_ONLY',
+    );
+  });
+
+  test('01 missing regulatoryImpact still refuses with REGULATORY_IMPACT_REQUIRED (order preserved)', () => {
+    assert.throws(
+      () => assertSectionRequirements(item01({ regulatoryImpact: '' }), ngEvent()),
+      (err) => err.statusCode === 422 && err.code === 'REGULATORY_IMPACT_REQUIRED',
+    );
   });
 
   test('05 without an eventDate is refused with EVENT_DATE_REQUIRED', () => {
@@ -159,14 +202,35 @@ describe('approve gate: 01 regulatory impact', () => {
     assert.equal(store.items[0].approvedAt, null, 'a refused approve must not sign off');
   });
 
-  test('approves 01 once regulatoryImpact is present', async () => {
-    const store = makeStore([item01({ regulatoryImpact: 'Rules for lenders.' })]);
+  test('approves 01 once regulatoryImpact is present AND the linked event is NG', async () => {
+    const store = makeStore([item01({ regulatoryImpact: 'Rules for lenders.' })], [ngEvent()]);
     const { statusCode, payload } = await withPrisma(store, () =>
       callController(approvePublishItem, { params: { id: 'pi-01' }, user: { id: 'u-1' } }),
     );
     assert.equal(statusCode, 200);
     assert.ok(store.items[0].approvedAt instanceof Date);
     assert.equal(payload.item.regulatoryImpact, 'Rules for lenders.');
+  });
+
+  test('refuses to approve a 01 item whose linked event is NOT NG (422) and does NOT set approvedAt', async () => {
+    const store = makeStore([item01({ regulatoryImpact: 'Rules for lenders.' })], [ngEvent({ cyberRegion: 'GLOBAL' })]);
+    const { error } = await withPrisma(store, () =>
+      callController(approvePublishItem, { params: { id: 'pi-01' }, user: { id: 'u-1' } }),
+    );
+    assert.ok(error);
+    assert.equal(error.statusCode, 422);
+    assert.equal(error.code, 'REGULATORY_IMPACT_NIGERIA_ONLY');
+    assert.equal(store.items[0].approvedAt, null, 'a foreign 01 item must not be approved');
+  });
+
+  test('refuses to approve a 01 item with no linked event (fail-closed, 422)', async () => {
+    const store = makeStore([item01({ regulatoryImpact: 'Rules for lenders.' })], []);
+    const { error } = await withPrisma(store, () =>
+      callController(approvePublishItem, { params: { id: 'pi-01' }, user: { id: 'u-1' } }),
+    );
+    assert.equal(error.statusCode, 422);
+    assert.equal(error.code, 'REGULATORY_IMPACT_NIGERIA_ONLY');
+    assert.equal(store.items[0].approvedAt, null);
   });
 });
 

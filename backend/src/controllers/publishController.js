@@ -5,6 +5,7 @@ import { AppError, BadRequest, Conflict, Forbidden, NotFound } from '../utils/Ap
 import { projectF7, DEFAULT_TIER } from '../services/novrpulse/project/projectF7.js';
 import { assertPublicArrestNameless, assertLicence, GateError } from '../services/novrpulse/project/gates.js';
 import { findPersonLikeNames, knownNonPersonTokens } from '../services/novrpulse/project/templates/f7.js';
+import { assertPillarRegion } from '../services/novrpulse/pillarRules.js';
 
 /**
  * Editorial workflow API for NovrPulse publish items (F7 projection slice).
@@ -121,6 +122,11 @@ const manualPublishSchema = Joi.object({
     .trim()
     .uri({ scheme: ['http', 'https'] })
     .max(2000),
+  // OPTIONAL backing inbox event. A manual piece is normally source-less
+  // (`eventId: null`), but a caller MAY link one. When it does, the linked
+  // event's classification is asserted against the pillar rule (see
+  // `assertPillarRegion`); for pillar 01 the link is REQUIRED and must be NG.
+  eventId: Joi.string().trim().min(1),
 });
 
 /**
@@ -178,19 +184,28 @@ function assertManualNameless(functionId, tier, body) {
  *
  * Authorization: an authenticated session is required (route sits behind
  * `requireAuth`); identity is ALWAYS the session user (`req.user.id`), never the
- * body. The item is created as a DRAFT for the chosen pillar with
- * `eventId: null` and `editorId` from the session.
+ * body. The item is created as a DRAFT for the chosen pillar — normally with
+ * `eventId: null` (a source-less free-write) and `editorId` from the session.
+ *
+ * PILLAR-RULE GUARD (Regulatory Impact, functionId 1): a 01 item may only be
+ * backed by an NG-classified event, and this path has no event of its own, so:
+ *   - fn1 with NO `eventId` → REFUSED (422 REGULATORY_IMPACT_NIGERIA_ONLY):
+ *     there is no NG event to back it, so it must not be WRITTEN as fn1.
+ *   - fn1 WITH `eventId` → the linked event is loaded and its `cyberRegion`
+ *     asserted NG (422 if foreign/null/missing).
+ * Other pillars: an optional `eventId` is linked as-is; absent → null.
  *
  * Licence gate: N/A — a manual piece has no source, so there is no licence to
  * check. (The F7 defamation gate still applies; see `assertManualNameless`.)
  *
  * @throws {BadRequest} when validation fails.
  * @throws {AppError} 422 named_individual_in_public_arrest when fn7 names a person.
+ * @throws {AppError} 422 REGULATORY_IMPACT_NIGERIA_ONLY when fn1 has no NG event.
  */
 export async function createManualItem(req, res) {
   requireEditorRole(req);
 
-  const { functionId, headline, text, referenceLink, photos } = await validate(
+  const { functionId, headline, text, referenceLink, photos, eventId } = await validate(
     manualPublishSchema,
     req.body ?? {},
   );
@@ -202,10 +217,26 @@ export async function createManualItem(req, res) {
   // nothing.
   assertManualNameless(functionId, tier, body);
 
+  // PILLAR-RULE GUARD: resolve the backing event's region (when an event is
+  // referenced) and apply the shared 01 NG-only rule BEFORE the insert. A manual
+  // 01 item with NO event is fail-closed here: `assertPillarRegion(1, null)`
+  // refuses, because Regulatory Impact must be backed by an NG event. `eventId`
+  // is only read (not created) here, so no licence/defamation concerns apply.
+  let backingRegion = null;
+  if (eventId !== undefined) {
+    const event = await prisma.npEvent.findUnique({
+      where: { id: eventId },
+      select: { cyberRegion: true },
+    });
+    if (!event) throw NotFound('Pulse event not found');
+    backingRegion = event.cyberRegion ?? null;
+  }
+  assertPillarRegion(functionId, backingRegion);
+
   const item = await prisma.publishItem.create({
     data: {
       functionId,
-      eventId: null,
+      eventId: eventId ?? null,
       ...(photos && { photos: normalizePhotos(photos) }),
       contentType: 'briefing',
       tier,
@@ -445,6 +476,10 @@ export function findLiveItem(eventId, functionId) {
  * @returns {Promise<object>} the created PublishItem row.
  */
 export async function createEventBoundDraft({ eventId, functionId, body, editorId, templateVersion }) {
+  // CALLERS MUST GUARD: this is a raw creator. Every caller is responsible for
+  // `assertPillarRegion(functionId, <event.cyberRegion>)` (fn1 NG-only) BEFORE
+  // calling this — both current callers do (from-event + ai-draft). New callers
+  // must guard too, or add the assert here (it would need to load cyberRegion).
   return prisma.$transaction(async (tx) => {
     const created = await tx.publishItem.create({
       data: {
@@ -500,6 +535,17 @@ export async function createItemFromEvent(req, res) {
 
   const { eventId, functionId } = await validate(fromEventSchema, req.body ?? {});
 
+  // PILLAR-RULE GUARD (Regulatory Impact, functionId 1): a 01 item may only be
+  // backed by an NG-classified event. Validate BEFORE the idempotent-reuse path
+  // so a foreign/null-region event can never be RETURNED (existed:true) as an
+  // fn1 item — mirroring the ai-draft path. Fail-closed; shared helper.
+  const regionRow = await prisma.npEvent.findUnique({
+    where: { id: eventId },
+    select: { cyberRegion: true },
+  });
+  if (!regionRow) throw NotFound('Pulse event not found');
+  assertPillarRegion(functionId, regionRow.cyberRegion);
+
   // Idempotency: an existing LIVE working item for this (event, function) is
   // returned as-is (200, existed:true) rather than duplicated. Withdrawn,
   // published, and rejected items are terminal outcomes, so they do not block a
@@ -523,6 +569,9 @@ export async function createItemFromEvent(req, res) {
       body: true,
       canonicalUrl: true,
       region: true,
+      // The classification tier — needed to enforce the 01 NG-only rule before
+      // any draft is written (see `assertPillarRegion` below).
+      cyberRegion: true,
       eventType: true,
       functions: true,
       sources: {
@@ -540,6 +589,12 @@ export async function createItemFromEvent(req, res) {
     },
   });
   if (!row) throw NotFound('Pulse event not found');
+
+  // PILLAR-RULE GUARD (redundant second check): the primary guard runs BEFORE
+  // the idempotent-reuse path (above) so a foreign fn1 item is never RETURNED.
+  // This second call is defence-in-depth before the write. Shared helper:
+  // pillarRules.assertPillarRegion.
+  assertPillarRegion(functionId, row.cyberRegion);
 
   const tier = 'public';
   const body = seedCanvasBody(row);
@@ -604,7 +659,10 @@ function unprocessable(code, message, details) {
  * `approvePublishItem`, BEFORE `approvedAt` is written, so a failing item is
  * never signed off. Deterministic and clock-only (no I/O). Function-specific:
  *
- *   * 01 Regulatory Impact — `regulatoryImpact` must be non-empty (trimmed).
+ *   * 01 Regulatory Impact — `regulatoryImpact` must be non-empty (trimmed) AND
+ *     the linked event must be classified NG (`cyberRegion === 'NG'`): section 01
+ *     covers ONLY Nigerian regulators. FAIL-CLOSED: no event / a non-NG region is
+ *     refused with 422 REGULATORY_IMPACT_NIGERIA_ONLY.
  *   * 05 Events — `eventDate` must exist and be at least 7 days ahead.
  *   * any other pillar — no new requirement (pass-through).
  *
@@ -613,10 +671,15 @@ function unprocessable(code, message, details) {
  * the missing field completed before sign-off.
  *
  * @param {object} item  A stored PublishItem row.
- * @throws {AppError} 422 REGULATORY_IMPACT_REQUIRED / EVENT_DATE_REQUIRED /
- *                    EVENT_NOTICE_TOO_SHORT.
+ * @param {object} [event] the item's linked `np_event` row (or null). Required
+ *   to enforce the 01 NG-only rule: section 01 covers ONLY Nigerian regulators,
+ *   so the linked event's `cyberRegion` must be 'NG'. When omitted (e.g. a pure
+ *   unit call for a non-01 item) the 01 check is skipped for non-01 items and is
+ *   FAIL-CLOSED for 01 (a missing event is refused).
+ * @throws {AppError} 422 REGULATORY_IMPACT_REQUIRED / REGULATORY_IMPACT_NIGERIA_ONLY /
+ *                    EVENT_DATE_REQUIRED / EVENT_NOTICE_TOO_SHORT.
  */
-export function assertSectionRequirements(item) {
+export function assertSectionRequirements(item, event) {
   if (item.functionId === 1) {
     const value = String(item.regulatoryImpact ?? '').trim();
     if (!value) {
@@ -625,6 +688,14 @@ export function assertSectionRequirements(item) {
         'Complete the regulatory-impact field before approving — it must state which laws or regulations this affects and what that means for the reader\'s business.',
       );
     }
+    // NG-ONLY (shared rule): the linked event must be classified NG. FAIL-CLOSED:
+    // a missing event or a non-NG (GLOBAL/AF/UNCLASSIFIED) region is refused — a
+    // foreign event must never be APPROVED as a Regulatory-Impact item. The rule
+    // itself lives in `pillarRules.assertPillarRegion` (single source of truth,
+    // shared with the from-event / manual / ai-draft write paths); it is called
+    // AFTER the REGULATORY_IMPACT_REQUIRED check so the empty-field ordering is
+    // preserved.
+    assertPillarRegion(item.functionId, event?.cyberRegion);
     return;
   }
 
@@ -654,8 +725,18 @@ export async function approvePublishItem(req, res) {
   if (item.withdrawnAt) throw BadRequest('Cannot approve a withdrawn item');
 
   // Per-pillar requirements BEFORE any write (owner spec 2026-11-24): a 01 item
-  // needs its regulatory-impact field, a 05 event needs a date ≥ 7 days ahead.
-  assertSectionRequirements(item);
+  // needs its regulatory-impact field AND an NG-classified linked event, a 05
+  // event needs a date ≥ 7 days ahead. The linked event is loaded only for 01 —
+  // the one pillar whose gate needs the event's region; a missing eventId loads
+  // nothing and the 01 gate fails closed.
+  let linkedEvent = null;
+  if (item.functionId === 1 && item.eventId) {
+    linkedEvent = await prisma.npEvent.findUnique({
+      where: { id: item.eventId },
+      select: { cyberRegion: true },
+    });
+  }
+  assertSectionRequirements(item, linkedEvent);
 
   const updated = await prisma.publishItem.update({
     where: { id: item.id },

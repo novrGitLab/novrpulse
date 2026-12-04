@@ -87,3 +87,26 @@ describe('sources registry: selectors', () => {
     assert.equal(summed, SOURCES.length);
   });
 });
+
+describe('sources registry: Regulatory Impact (01) is Nigeria-only', () => {
+  test('foreign regulators (GH/KE) do NOT feed section 01, but still feed 07', () => {
+    for (const id of ['csa-ghana', 'ke-cirt']) {
+      const s = getSource(id);
+      assert.ok(!s.functions.includes(1), `${id} must not feed Regulatory Impact (1)`);
+      assert.ok(s.functions.includes(7), `${id} must still feed Breaking News (7)`);
+    }
+  });
+
+  test('only Nigerian (NG) sources feed section 01', () => {
+    for (const s of SOURCES.filter((x) => x.functions.includes(1))) {
+      assert.equal(s.region, 'NG', `${s.id} feeds 01 but is region ${s.region}`);
+    }
+  });
+
+  test('GH/KE sources keep their region and remain disabled (not dropped)', () => {
+    assert.equal(getSource('csa-ghana').region, 'GH');
+    assert.equal(getSource('csa-ghana').enabled, false);
+    assert.equal(getSource('ke-cirt').region, 'KE');
+    assert.equal(getSource('ke-cirt').enabled, false);
+  });
+});
