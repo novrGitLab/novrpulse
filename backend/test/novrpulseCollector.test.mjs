@@ -13,7 +13,7 @@ describe('sources registry: enabled set', () => {
   // Properties catch that more robustly than a frozen list: any newly enabled
   // source must be collectable (endpoint + dispatchable parser), and the frozen
   // count still fails loudly if the enabled set grows or shrinks.
-  const EXPECTED_ENABLED_COUNT = 19;
+  const EXPECTED_ENABLED_COUNT = 23;
 
   test('every enabled source is collectable (property)', () => {
     const enabled = enabledCollectorSources();
@@ -32,7 +32,7 @@ describe('sources registry: enabled set', () => {
     }
   });
 
-  test('enabled count is frozen at 19 (catches accidental enables)', () => {
+  test('enabled count is frozen at 23 (catches accidental enables)', () => {
     assert.equal(enabledCollectorSources().length, EXPECTED_ENABLED_COUNT);
   });
 
