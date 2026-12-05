@@ -186,3 +186,52 @@ describe('fetch: redirect SSRF guard', () => {
     assert.equal(res.body, payload);
   });
 });
+
+describe('fetch: credential headers do not cross origins', () => {
+  test('a SAME-host 302 re-sends the custom headers (x-api-key stays)', async () => {
+    const seen = [];
+    globalThis.fetch = async (u, init) => {
+      const url = String(u);
+      seen.push({ url, key: init.headers['x-api-key'] ?? null });
+      // Same hostname (8.8.8.8), different path.
+      if (url === 'https://8.8.8.8/search') {
+        return redirectResponse(302, 'https://8.8.8.8/results');
+      }
+      if (url === 'https://8.8.8.8/results') return okResponse('body');
+      throw new Error(`unexpected fetch of ${url}`);
+    };
+
+    await fetchText('https://8.8.8.8/search', {
+      maxAttempts: 1,
+      headers: { 'x-api-key': 'SECRET-KEY' },
+    });
+
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].key, 'SECRET-KEY');
+    assert.equal(seen[1].key, 'SECRET-KEY', 'same-host hop must keep x-api-key');
+  });
+
+  test('a CROSS-host 302 STRIPS the custom headers (no x-api-key leak)', async () => {
+    const seen = [];
+    globalThis.fetch = async (u, init) => {
+      const url = String(u);
+      seen.push({ url, key: init.headers['x-api-key'] ?? null, ua: init.headers['User-Agent'] });
+      if (url === 'https://8.8.8.8/search') {
+        return redirectResponse(302, 'https://1.1.1.1/results');
+      }
+      if (url === 'https://1.1.1.1/results') return okResponse('body');
+      throw new Error(`unexpected fetch of ${url}`);
+    };
+
+    await fetchText('https://8.8.8.8/search', {
+      maxAttempts: 1,
+      headers: { 'x-api-key': 'SECRET-KEY' },
+    });
+
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].key, 'SECRET-KEY', 'the original host still receives the key');
+    assert.equal(seen[1].key, null, 'a DIFFERENT host must NOT receive x-api-key');
+    // Defaults are still sent to the cross-origin hop (UA/Accept, no credential).
+    assert.ok(seen[1].ua, 'default User-Agent must still be sent cross-origin');
+  });
+});

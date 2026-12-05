@@ -67,6 +67,33 @@ export function evaluateCanary(parsed) {
 }
 
 /**
+ * Resolve a source's extra request headers.
+ *
+ * A header value may be a `{env:NAME}` template, expanded from the process
+ * environment at run time, so API keys never live in the registry (which is
+ * committed to git). A missing variable fails loudly here: a named missing
+ * variable is far easier to diagnose than the vendor's 401.
+ *
+ * @param {object} source
+ * @returns {Record<string, string>}
+ */
+export function resolveSourceHeaders(source) {
+  const headers = source.headers ?? {};
+  const out = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (typeof value === 'string' && value.startsWith('{env:') && value.endsWith('}')) {
+      const varName = value.slice(5, -1);
+      const resolved = process.env[varName];
+      if (!resolved) throw new Error(`missing env ${varName} for header ${name} on source ${source.id}`);
+      out[name] = resolved;
+    } else {
+      out[name] = value;
+    }
+  }
+  return out;
+}
+
+/**
  * Collect one source.
  *
  * @param {object} source        `{ id, type, feedUrl, enabled }`
@@ -107,9 +134,18 @@ export async function collectSource(source, opts = {}) {
   const parser = registry[parserKey];
   if (!parser) return { ...base, ok: false, status: 'no_parser', error: `no parser for type ${parserKey}` };
 
+  let headers;
+  try {
+    headers = resolveSourceHeaders(source);
+  } catch (err) {
+    return { ...base, ok: false, status: 'fetch_failed', error: err.message };
+  }
+
   let body;
   try {
-    const res = await fetchImpl(source.feedUrl, { logger, label: source.id });
+    const fetchOpts = { logger, label: source.id };
+    if (Object.keys(headers).length) fetchOpts.headers = headers;
+    const res = await fetchImpl(source.feedUrl, fetchOpts);
     body = res.body;
   } catch (err) {
     return { ...base, ok: false, status: 'fetch_failed', error: err.message };
