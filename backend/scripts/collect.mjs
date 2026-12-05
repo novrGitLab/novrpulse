@@ -25,7 +25,10 @@ const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
 const ageIdx = args.indexOf('--max-age-days');
 const maxAgeDays = ageIdx !== -1 ? Number(args[ageIdx + 1]) : undefined;
 const sourceIds = args.filter(
-  (a, i) => !a.startsWith('--') && i !== outIdx + 1 && i !== ageIdx + 1,
+  (a, i) =>
+    !a.startsWith('--') &&
+    (outIdx === -1 || i !== outIdx + 1) &&
+    (ageIdx === -1 || i !== ageIdx + 1),
 );
 
 if (outIdx !== -1 && !outFile) {

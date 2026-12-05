@@ -8,10 +8,10 @@ status. Version-control this file; changes go through the source policy
 (`01-policies.md`).
 
 > **Executable registry (2026-11-18):** `backend/src/services/novrpulse/sources.js`
-> is the **executable registry** the collectors actually read. It holds **42
-> entries** (19 enabled), and `Registry stats` below is generated from it. This
+> is the **executable registry** the collectors actually read. It holds **46
+> entries** (23 enabled), and `Registry stats` below is generated from it. This
 > markdown table is the **allowlist** and is *not* a 1:1 mirror of that code:
-> it enumerates 45 rows (numbered 1–40 plus 5 unnumbered `—` rows), and the two
+> it enumerates 49 rows (numbered 1–44 plus 5 unnumbered `—` rows), and the two
 > sets differ at the edges — the table lists candidates not yet in code
 > (e.g. DefenseCERT, CISA KEV, NIST NVD) while some code entries are reconciled
 > here under different naming. This mismatch is **known and recorded, not
@@ -82,35 +82,39 @@ unknown-licence source is forbidden (policy §1).
 | 20 | IT News Africa | 4, 7 | html | no | unverified | no | unknown | no | No feed found; WP REST returned HTML |
 | 21 | Tech In Africa | 7, 8 | rss | yes | **dead** | no | unknown | no | ~10 months stale — do not enable |
 | 22 | TechCentral (ZA) | 4, 7, 8 | rss | yes | verified | no | unknown | no | Enable on wider Africa expansion |
+| 23 | National Cyber Security Training Academy | 3, 7, 8 | rss | yes | verified | **yes** | unknown | no | Verified 2026-12-05: /feed 10 items, newest today; NG cyber law/fraud |
+| 24 | Mosravo | 7, 8 | rss | yes | verified | **yes** | unknown | no | Verified 2026-12-05: /feed 10 items, newest 2026-12-04; NG scam alerts |
+| 25 | TechCabal Cybersecurity (tag) | 7, 8 | rss | yes | verified | **yes** | unknown | no | Verified 2026-12-05: tag feed 10 items, newest 2026-11-25; trailing slash required |
+| 26 | NewsCatcher — Nigeria cybersecurity (API) | 7, 8 | json | no | verified | **yes** | licensed | no | Licensed News API (free plan, commercial data rights). Verified 2026-12-05: /search "Nigeria cybersecurity" 20 results, 7-day window; title+summary only; key in NEWSCATCHER_API_KEY env |
 
 ## Tier 3 — Nigerian general press (supplement, keyword-filtered)
 
 | # | Source | Functions | Type | has_rss | status | enabled | licence | paywall | Notes |
 |---|--------|-----------|------|---------|--------|---------|---------|---------|-------|
-| 23 | Punch | 3, 7 | rss | yes | verified | no | unknown | no | Fresh but ~5% cyber |
-| 24 | ThisDay | 3, 7 | rss | yes | verified | no | unknown | no | Fresh, low signal |
-| 25 | Daily Trust | 3, 7 | rss | yes | verified | no | unknown | no | Fresh, low signal |
-| 26 | Sahara Reporters | 3, 7 | rss | yes | verified | no | unknown | no | Legal sensitivity |
-| 27 | Legit.ng | 3, 6 | rss | yes | verified | no | unknown | no | Noisy; curate hard |
-| 28 | Premium Times | 3, 7 | rss | yes | verified | no | unknown | **yes** | Feed returned 0 items; partly paywalled |
-| 29 | The Guardian Nigeria | 3, 7 | html | blocked | blocked | no | unknown | no | WAF; re-probe from prod |
-| 30 | The Cable | 3, 7 | html | blocked | blocked | no | unknown | no | WAF; re-probe |
-| 31 | Channels TV | 3, 7 | html | blocked | blocked | no | unknown | no | WAF; re-probe |
-| 32 | Peoples Gazette | 3, 7 | html | blocked | blocked | no | unknown | no | JS anti-bot; legal sensitivity |
+| 27 | Punch | 3, 7 | rss | yes | verified | no | unknown | no | Fresh but ~5% cyber; verified 2026-12-05, 30 items, newest today |
+| 28 | ThisDay | 3, 7 | rss | yes | verified | no | unknown | no | Fresh, low signal; verified 2026-12-05, 25 items |
+| 29 | Daily Trust | 3, 7 | rss | yes | verified | no | unknown | no | Fresh, low signal; verified 2026-12-05, 14 items |
+| 30 | Sahara Reporters | 3, 7 | rss | yes | verified | no | unknown | no | Legal sensitivity; verified 2026-12-05, /rss.xml 10 items (home 403, feed works) |
+| 31 | Legit.ng | 3, 6 | rss | yes | verified | no | unknown | no | Noisy; curate hard; verified 2026-12-05, 30 items |
+| 32 | Premium Times | 3, 7 | rss | yes | verified | no | unknown | **yes** | Feed returned 0 items; partly paywalled |
+| 33 | The Guardian Nigeria | 3, 7 | html | blocked | blocked | no | unknown | no | WAF; re-probe from prod |
+| 34 | The Cable | 3, 7 | html | blocked | blocked | no | unknown | no | WAF; re-probe |
+| 35 | Channels TV | 3, 7 | rss | yes | verified | no | unknown | no | Verified 2026-12-05: /feed works, 10 items, newest today |
+| 36 | Peoples Gazette | 3, 7 | rss | yes | verified | no | unknown | no | Verified 2026-12-05: /feed works, 10 items; legal sensitivity |
 | — | MyJoyOnline (Ghana) | 3, 4 | rss | yes | verified | no | unknown | no | Enable on West Africa expansion |
 
 ## Tier 4 — Global security (daily-volume filler, filter for NG/AF relevance)
 
 | # | Source | Functions | Type | has_rss | status | enabled | licence | paywall | Notes |
 |---|--------|-----------|------|---------|--------|---------|---------|---------|-------|
-| 33 | BleepingComputer | 7, 8 | rss | yes | verified | **yes** | unknown | no | High volume, fresh hourly |
-| 34 | The Hacker News | 7, 8 | rss | yes | verified | **yes** | unknown | no | High volume, fresh |
-| 35 | The Record | 7, 8 | rss | yes | verified | **yes** | unknown | no | Incident/gov; fresh |
-| 36 | SecurityWeek | 7, 8 | rss | yes | verified | **yes** | unknown | no | Fresh |
-| 37 | Dark Reading | 7, 8 | rss | yes | verified | **yes** | unknown | no | Fresh |
-| 38 | CyberScoop | 7, 8 | rss | yes | verified | **yes** | unknown | no | Fresh |
-| 39 | CISA KEV catalog | 7, 8 | json | yes | verified | no | unknown | no | Public JSON feed; needs a JSON-schema parser |
-| 40 | NIST NVD | 7, 8 | json | yes | verified | no | unknown | no | Free key raises limit 5→50 req/30s; needs a parser |
+| 37 | BleepingComputer | 7, 8 | rss | yes | verified | **yes** | unknown | no | High volume, fresh hourly |
+| 38 | The Hacker News | 7, 8 | rss | yes | verified | **yes** | unknown | no | High volume, fresh |
+| 39 | The Record | 7, 8 | rss | yes | verified | **yes** | unknown | no | Incident/gov; fresh |
+| 40 | SecurityWeek | 7, 8 | rss | yes | verified | **yes** | unknown | no | Fresh |
+| 41 | Dark Reading | 7, 8 | rss | yes | verified | **yes** | unknown | no | Fresh |
+| 42 | CyberScoop | 7, 8 | rss | yes | verified | **yes** | unknown | no | Fresh |
+| 43 | CISA KEV catalog | 7, 8 | json | yes | verified | no | unknown | no | Public JSON feed; needs a JSON-schema parser |
+| 44 | NIST NVD | 7, 8 | json | yes | verified | no | unknown | no | Free key raises limit 5→50 req/30s; needs a parser |
 
 > Tier 4 is the **filler**, not the identity. Global items are filtered for
 > Nigeria/Africa relevance before publication (framing decision, `§6.5`).
@@ -121,7 +125,7 @@ unknown-licence source is forbidden (policy §1).
 
 | Gap | Status | Owner |
 |-----|--------|-------|
-| `licence` populated (all rows still `unknown`) | **open — policy §1 blocker for HTML sources** | operator |
+| `licence` populated (1 row `licensed` — NewsCatcher API, 2026-12-05; rest `unknown`) | **open — policy §1 blocker for HTML sources** | operator |
 | `blocked` rows re-probed from a production IP | open (7 rows) | task |
 | CBN PDF collector | not built (highest-value gap) | task |
 | CISA KEV / NVD JSON parsers | not built | task |
@@ -130,11 +134,14 @@ unknown-licence source is forbidden (policy §1).
 ## Registry stats (2026-11-17)
 
 Counts below are generated from the executable registry
-`backend/src/services/novrpulse/sources.js` (42 entries):
+`backend/src/services/novrpulse/sources.js` (46 entries):
 
-- **42 sources**: 27 `verified`, 6 `blocked`, 3 `dead`, 3 `unverified`, 3 `no-feed`.
-- **19 enabled** and collecting: 3 regulators (NCC/NITDA/NDPC), 8 Nigerian/African
-  tech, 6 global security, 2 pan-African.
+- **46 sources**: 33 `verified`, 4 `blocked`, 3 `dead`, 3 `unverified`, 3 `no-feed`.
+- **23 enabled** and collecting: 3 tier-1 Nigerian regulators (NCC/NITDA/NDPC),
+  12 Nigerian/African tech (incl. the licensed NewsCatcher News API source added
+  2026-12-05), 6 global security, 2 pan-African.
+  **0 press enabled**: 7 Nigerian general-press sources are verified but LEFT
+  DISABLED (~2% cyber signal; enable later if volume is wanted).
 - **Live collection volume is NOT reproduced here.** An earlier version of this
   register asserted *"301 fresh items across 19 sources"*. That figure is an
   **unverified historical claim** — no run artifact for it exists in the repo, and

@@ -128,6 +128,10 @@ async function readCapped(res, maxBytes, url) {
  * @param {number} [opts.maxAttempts]
  * @param {number} [opts.maxRedirects]
  * @param {string} [opts.userAgent]
+ * @param {object} [opts.headers]     extra request headers, merged over the defaults (opt-in).
+ *   Secret-bearing headers (e.g. `x-api-key`) are sent ONLY to the ORIGINAL host:
+ *   a cross-origin redirect hop drops them (keeping the default UA/Accept), so a
+ *   3xx cannot leak credentials to a different origin. Same-host hops keep them.
  * @param {object}  [opts.logger]     injected logger (optional)
  * @param {boolean} [opts.allowPrivate] escape hatch for trusted internal use (default false)
  * @returns {Promise<{status:number, headers:Headers, body:string}>}
@@ -141,6 +145,7 @@ export async function fetchText(url, opts = {}) {
     userAgent = DEFAULT_UA,
     logger,
     allowPrivate = false,
+    headers = {},
     allowedHost,
   } = opts;
 
@@ -155,11 +160,18 @@ export async function fetchText(url, opts = {}) {
         // Follow redirects manually, re-validating EVERY hop. `redirect: 'follow'`
         // would let a public host 302 us to an internal address (e.g. cloud
         // metadata) that the one-time pre-flight check never saw.
+        //
+        // The custom `headers` (which may carry a credential such as `x-api-key`)
+        // are forwarded ONLY while the hop's hostname equals the ORIGINAL request
+        // hostname. A cross-origin redirect receives the defaults only, so a 3xx
+        // cannot exfiltrate the API key to another origin.
+        const originHost = new URL(url).hostname.toLowerCase();
         let current = url;
         for (let hop = 0; ; hop += 1) {
           if (allowedHost && new URL(current).hostname.toLowerCase().replace(/^www\./, '') !== allowedHost) {
             throw new FetchError('Article moved outside its publisher', 400, 'EBADHOST');
           }
+          const sameOrigin = new URL(current).hostname.toLowerCase() === originHost;
           const res = await fetch(current, {
             ...(!allowPrivate && { dispatcher: publicDispatcher }),
             method: 'GET',
@@ -169,6 +181,7 @@ export async function fetchText(url, opts = {}) {
               'User-Agent': userAgent,
               Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, */*',
               'Accept-Language': 'en',
+              ...(sameOrigin ? headers : {}),
             },
           });
 

@@ -12,13 +12,13 @@ import {
 import { parsers } from '../src/parse/index.js';
 
 // The registry is the ONE authority for NovrPulse sources, shared by the in-app
-// collector and the standalone collector. These tests pin the data (42 total,
-// 19 enabled) and the selector contract. If a count changes, that is a data
+// collector and the standalone collector. These tests pin the data (46 total,
+// 23 enabled) and the selector contract. If a count changes, that is a data
 // change and must be made deliberately in `sources.js` — not by editing tests.
 
 describe('sources registry: shape', () => {
-  test('SOURCES holds 42 entries', () => {
-    assert.equal(SOURCES.length, 42);
+  test('SOURCES holds 46 entries', () => {
+    assert.equal(SOURCES.length, 46);
   });
 
   test('allSources() returns the same registry object (no copy)', () => {
@@ -32,8 +32,8 @@ describe('sources registry: shape', () => {
 });
 
 describe('sources registry: enabled set', () => {
-  test('enabledCollectorSources() is exactly 19', () => {
-    assert.equal(enabledCollectorSources().length, 19);
+  test('enabledCollectorSources() is exactly 23', () => {
+    assert.equal(enabledCollectorSources().length, 23);
   });
 
   test('every enabled source has a feedUrl and a dispatchable parser', () => {
