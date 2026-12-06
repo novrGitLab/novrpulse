@@ -1,0 +1,61 @@
+# ---- Novr Academy: explicit hosts (own certs; force_automate keeps them
+#      on their own managed certs, out of the wildcard's on-demand policy) ----
+novracademy.com, www.novracademy.com, app.novracademy.com, portal.novracademy.com, efcc-academy.novracademy.com, trustededgeconsulting.novracademy.com, cybernovr-academy.novracademy.com {
+  tls {
+    force_automate
+  }
+  encode zstd gzip
+  header {
+    -Server
+    X-Content-Type-Options nosniff
+    Referrer-Policy strict-origin-when-cross-origin
+    Strict-Transport-Security "max-age=31536000"
+  }
+  handle_path /backend/* {
+    reverse_proxy novr-api:4000
+  }
+  handle /socket.io/* {
+    reverse_proxy novr-api:4000
+  }
+  handle /live {
+    reverse_proxy novr-api:4000
+  }
+  handle /ready {
+    reverse_proxy novr-api:4000
+  }
+  handle /api/* {
+    reverse_proxy novr-web:3000
+  }
+  handle {
+    reverse_proxy novr-web:3000
+  }
+}
+
+# ---- Novr tenant wildcard: on-demand per-host certs, EXCLUDING explicit hosts ----
+*.novracademy.com {
+  tls {
+    on_demand
+  }
+  encode zstd gzip
+  @notexplicit not host www.novracademy.com app.novracademy.com portal.novracademy.com efcc-academy.novracademy.com trustededgeconsulting.novracademy.com cybernovr-academy.novracademy.com
+  handle @notexplicit {
+    handle_path /backend/* {
+      reverse_proxy novr-api:4000
+    }
+    handle /socket.io/* {
+      reverse_proxy novr-api:4000
+    }
+    handle /live {
+      reverse_proxy novr-api:4000
+    }
+    handle /ready {
+      reverse_proxy novr-api:4000
+    }
+    handle /api/* {
+      reverse_proxy novr-web:3000
+    }
+    handle {
+      reverse_proxy novr-web:3000
+    }
+  }
+}
