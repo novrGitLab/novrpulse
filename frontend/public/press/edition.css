@@ -80,6 +80,12 @@
   .mast .wordmark {
     font-size: clamp(3.8rem, 9vw, 9rem);
   }
+  /* The image lockup is wider per em than the old text, so cap its width to keep the
+     masthead from crowding out the tagline and subscribe button. */
+  .mast .wordmark img {
+    width: min(45vw, 42rem);
+    height: auto;
+  }
   .mast > a:hover {
     text-decoration: none;
   }

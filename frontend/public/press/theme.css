@@ -1,7 +1,6 @@
 :root {
   --pulse-purple: #632d8a;
   --pulse-blue: #4353a3;
-  --wordmark-purple: #8c5bb5;
   --pulse-red: #e3192a;
   --paper: #f8f6f0;
   --panel: #fffefa;
@@ -48,7 +47,6 @@
   --subtle: #bdb7bc;
   --line: #49444c;
   --accent: #d6a6f1;
-  --wordmark-purple: var(--accent);
   --link: #adb9ff;
   --signal: #ff8791;
   --on-signal: #201016;
@@ -176,9 +174,6 @@
     white-space: nowrap;
     font-size: 0.71rem;
     padding: 0.45rem 0.6rem;
-  }
-  .newspaper .mast .wordmark {
-    font-size: clamp(2.85rem, 13vw, 3.6rem);
   }
 }
 
@@ -341,9 +336,6 @@
     gap: 0.5rem;
     justify-content: space-between;
   }
-  .newspaper .mast .wordmark {
-    font-size: clamp(2.35rem, 13vw, 2.85rem);
-  }
   .newspaper .mast .subscribe-link {
     gap: 0.35rem;
     padding-inline: 0.5rem;
@@ -392,16 +384,33 @@
 }
 
 
+/* Image lockup asset — "NovrPulse by CYBERNOVR", 1200×434 (≈2.76:1). The supplied PNG is
+   flattened 24-bit RGB (no alpha channel, matte ≈ #fdfdfd), so the artwork cannot be
+   re-inked with CSS masks or filters. Instead the image always sits on its own near-white
+   plate that matches its matte: seamless on light surfaces, an intentional white chip on
+   dark ones (the same treatment as the email templates' white logo block). Brand colours
+   therefore stay exact in both themes. */
 .wordmark {
   display: inline-block;
-  font: normal 700 1em/.93 var(--display);
-  letter-spacing: -.087em;
-  white-space: nowrap;
+  overflow: hidden;
+  border-radius: 0.375rem;
+  background: #fdfdfd;
+  padding: 0.06em 0.12em;
+  line-height: 1;
 }
-.wordmark i {
-  color: var(--wordmark-purple);
-  font-style: italic;
-  font-weight: 500;
+.wordmark img {
+  display: block;
+  width: auto;
+  height: 1em;
+  max-width: 100%;
+  object-fit: contain;
+}
+/* Collapsed rail (64px): a squashed wide lockup is illegible, so show the square "N" crop,
+   sized by height (1.4em ≈ 41px inside the 48px rail content box; the flex header centres
+   it), rather than by width, which overflowed the 48px content box at 1.85em. */
+.wordmark-compact img {
+  width: auto;
+  height: 1.4em;
 }
 .publisher-logo {
   position: relative;
