@@ -80,11 +80,12 @@
   .mast .wordmark {
     font-size: clamp(3.8rem, 9vw, 9rem);
   }
-  /* The image lockup is wider per em than the old text, so cap its width to keep the
-     masthead from crowding out the tagline and subscribe button. */
+  /* Transparent, ink-tight lockup (~3.96:1). Cap the height so it stays proportionate to the
+     masthead without crowding the tagline and subscribe button; width follows. */
   .mast .wordmark img {
-    width: min(45vw, 42rem);
-    height: auto;
+    width: auto;
+    height: clamp(2.4rem, 5vw, 3.6rem);
+    max-width: min(45vw, 34rem);
   }
   .mast > a:hover {
     text-decoration: none;
@@ -414,6 +415,7 @@
   }
   .publication-credit .publisher-logo { font-size: .55rem; }
   .publication-credit .wordmark { font-size: 1.5rem; }
+  .publication-credit .wordmark img { height: 18px; width: auto; }
   .colophon > a {
     margin-left: auto;
   }

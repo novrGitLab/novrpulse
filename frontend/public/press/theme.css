@@ -345,6 +345,28 @@
   font-size: 1.85rem;
   white-space: nowrap;
 }
+/* Staff sidebar (w-64 rail): 26px tall / ~103px wide — aligned with the collapse button. */
+.desk-sidebar .desk-brand .wordmark img {
+  height: 26px;
+  width: auto;
+}
+/* Mobile header (h-14) and login screen: 24px tall / ~95px wide. */
+.desk-brand .wordmark img {
+  height: 24px;
+  width: auto;
+}
+/* Collapsed rail (64px, 48px content box): cap width so nothing overflows the header. */
+.desk-sidebar .desk-brand .wordmark-compact img {
+  width: 34px;
+  height: auto;
+  max-width: 100%;
+}
+/* Short viewports: keep the sidebar lockup the same compact height. */
+@media (max-height: 580px) {
+  .desk-sidebar .desk-brand .wordmark img {
+    height: 24px;
+  }
+}
 .desk-sidebar nav a svg {
   width: 1.22rem;
   height: 1.22rem;
@@ -384,19 +406,16 @@
 }
 
 
-/* Image lockup asset — "NovrPulse by CYBERNOVR", 1200×434 (≈2.76:1). The supplied PNG is
-   flattened 24-bit RGB (no alpha channel, matte ≈ #fdfdfd), so the artwork cannot be
-   re-inked with CSS masks or filters. Instead the image always sits on its own near-white
-   plate that matches its matte: seamless on light surfaces, an intentional white chip on
-   dark ones (the same treatment as the email templates' white logo block). Brand colours
-   therefore stay exact in both themes. */
+/* Image lockup — "NovrPulse by CYBERNOVR" (light ink) with a white-ink variant for dark
+   themes. 1200×303 (≈3.96:1), transparent RGBA, cropped tight to its ink. Both variants
+   share identical dimensions; exactly one is displayed, chosen by the app theme, so there is
+   no layout shift on toggle. */
 .wordmark {
   display: inline-block;
-  overflow: hidden;
-  border-radius: 0.375rem;
-  background: #fdfdfd;
-  padding: 0.06em 0.12em;
   line-height: 1;
+}
+.wordmark picture {
+  display: block;
 }
 .wordmark img {
   display: block;
@@ -405,12 +424,25 @@
   max-width: 100%;
   object-fit: contain;
 }
-/* Collapsed rail (64px): a squashed wide lockup is illegible, so show the square "N" crop,
-   sized by height (1.4em ≈ 41px inside the 48px rail content box; the flex header centres
-   it), rather than by width, which overflowed the 48px content box at 1.85em. */
+/* Light ink on light surfaces; the white-ink variant takes over in dark themes. */
+.wordmark .wordmark-dark {
+  display: none;
+}
+:root[data-theme='dark'] .wordmark .wordmark-light,
+:root.dark .wordmark .wordmark-light,
+:root[data-theme='dark'] .wordmark .wordmark-dark,
+:root.dark .wordmark .wordmark-dark {
+  display: block;
+}
+:root[data-theme='dark'] .wordmark .wordmark-light,
+:root.dark .wordmark .wordmark-light {
+  display: none;
+}
+/* Collapsed rail: the same ink-tight artwork scaled down; width-capped below to fit. */
 .wordmark-compact img {
   width: auto;
-  height: 1.4em;
+  height: 1.55em;
+  max-width: 100%;
 }
 .publisher-logo {
   position: relative;

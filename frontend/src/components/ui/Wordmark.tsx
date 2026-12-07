@@ -1,15 +1,26 @@
-import Image from 'next/image';
-
 export function Wordmark({ compact = false }: { compact?: boolean }) {
+  const base = compact ? 'wordmark wordmark-compact' : 'wordmark';
+
   return (
-    <span className={compact ? 'wordmark wordmark-compact' : 'wordmark'}>
-      <Image
+    <span className={base}>
+      <img
+        className="wordmark-light"
         src={compact ? '/press/novrpulse-mark.png' : '/press/novrpulse-wordmark.png'}
         alt={compact ? 'NovrPulse' : 'NovrPulse by CyberNovr'}
-        width={compact ? 172 : 1200}
-        height={compact ? 172 : 434}
+        width={compact ? 1503 : 1200}
+        height={compact ? 379 : 303}
         loading="eager"
-        unoptimized
+        decoding="async"
+      />
+      <img
+        className="wordmark-dark"
+        src={compact ? '/press/novrpulse-mark-dark.png' : '/press/novrpulse-wordmark-dark.png'}
+        alt=""
+        aria-hidden="true"
+        width={compact ? 1503 : 1200}
+        height={compact ? 379 : 303}
+        loading="eager"
+        decoding="async"
       />
     </span>
   );
