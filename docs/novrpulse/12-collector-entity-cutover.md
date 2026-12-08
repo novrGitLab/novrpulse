@@ -41,10 +41,37 @@ run ID is logged immediately once received. There is no automatic restart recove
 or durable run resume ledger. Retry a lost run explicitly; stored content deduplicates.
 
 The backend client exposes source read/create/update operations and terminal-run
-deletion. Source editing needs `sources:write`; there is no browser source editor
-in this change. PATCH config and metadata replace entire objects: callers must read
-the latest source, merge intentionally, and surface SOURCE_CHANGED for reconciliation.
-Authentication, scope, ownership and validation errors propagate without retries.
+deletion. Authenticated ADMIN users can manage sources through `/api/collector/sources`
+and provider credentials through `/api/collector/provider-credentials`. Each supports
+GET list, POST create, GET `/:id`, and PATCH `/:id`. These routes require the entity
+source flag; there is no browser management form in this change. Adapters and licences
+are available at `/api/collector/adapters` and `/api/collector/licences`.
+
+Source editing needs `sources:write`. Provider metadata reads need
+`provider-credentials:read`; creation, rotation and disabling need
+`provider-credentials:write`. Existing credentials do not gain scopes automatically:
+issue and rotate to a suitably scoped caller credential before management use.
+Apply collector migration `002_provider_credentials_requests.sql` first.
+
+Provider secrets are accepted only on create/PATCH, forwarded once, never persisted
+in Pulse, and excluded from returned credential metadata and upstream error text.
+Use `authType: api_key_header` with `headerName`, or `authType: bearer` without the
+Bearer prefix. Legacy imported credentials can be rotated by supplying the new
+authentication type and replacement secret. The collector validates origin, header
+and secret rules and enforces ownership. Disable credentials rather than deleting.
+
+Source responses retain `credentialId` and `request`. Attach a matching-origin
+credential ID or detach with null. `request.method` is GET; `request.query` supports
+scalar values and repeated arrays. Pulse forwards this configuration intact; the
+collector constructs provider URLs and enforces its query limits. Keep secrets out
+of URLs, query, config and metadata.
+
+PATCH config, metadata and request replace entire objects: callers must read the
+latest source and merge intentionally. SOURCE_CHANGED and PROVIDER_CREDENTIAL_CHANGED
+require refresh and reconciliation. Authentication, scope, ownership and validation
+errors propagate by code/status without automatic write retries. Provider error
+messages are deliberately generic to prevent secret reflection. Administrator routes
+also omit collector error details and transport internals.
 
 ## Deployment boundary
 

@@ -190,6 +190,7 @@ export function mapCollectionSource(source) {
     feedUrl: source.endpointUrl, url: metadata.url || source.endpointUrl,
     type: types[source.adapterKey] || 'unsupported', parser: types[source.adapterKey] || 'unsupported',
     adapterKey: source.adapterKey, config: source.config ?? {}, metadata,
+    credentialId: source.credentialId ?? null, request: source.request ?? { method: 'GET', query: {} },
     region: metadata.region ?? 'GLOBAL', tier: metadata.tier,
     functions: Array.isArray(metadata.functions) ? metadata.functions : [],
     licence: metadata.licence ?? 'unknown', paywall: metadata.paywall === true,
@@ -340,7 +341,9 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
     const parsed = await safeJson(res);
     if (!res.ok) {
       const code = parsed?.error?.code ?? `HTTP_${res.status}`;
-      const message = parsed?.error?.message ?? `collection ${method} ${path} → ${res.status}`;
+      const sensitiveOperation = pathname.startsWith('/v1/provider-credentials');
+      const message = sensitiveOperation ? 'Collector provider credential request failed' :
+        parsed?.error?.message ?? `collection ${method} ${path} → ${res.status}`;
       // Never surface a secret/signature: `parsed` is the server's error envelope.
       const error = new CollectionApiError(message, { status: res.status, code });
       const retryAfter = res.headers?.get?.('retry-after');
@@ -355,6 +358,21 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
   }
 
   return {
+    async listProviderCredentials() {
+      return (await listPages('/v1/provider-credentials', 'credentials')).map(providerCredentialMetadata);
+    },
+    async getProviderCredential(id) {
+      const out = await send('GET', `/v1/provider-credentials/${encodeURIComponent(id)}`);
+      return { credential: providerCredentialMetadata(out.credential) };
+    },
+    async createProviderCredential(credential) {
+      const out = await send('POST', '/v1/provider-credentials', { body: credential });
+      return { credential: providerCredentialMetadata(out.credential) };
+    },
+    async updateProviderCredential(id, changes) {
+      const out = await send('PATCH', `/v1/provider-credentials/${encodeURIComponent(id)}`, { body: changes });
+      return { credential: providerCredentialMetadata(out.credential) };
+    },
     async listSources() {
       return listPages('/v1/sources', 'sources');
     },
@@ -420,6 +438,14 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
     }
     throw new CollectionApiError('Collector source pagination limit exceeded', { code: 'PAGE_LIMIT' });
   }
+}
+
+/** Explicit projection prevents stored secrets or ciphertext reaching callers. */
+export function providerCredentialMetadata(credential) {
+  if (!credential || typeof credential.id !== 'string')
+    throw new CollectionApiError('Invalid provider credential response', { code: 'INVALID_RESPONSE' });
+  const fields = ['id', 'name', 'authType', 'headerName', 'allowedOrigin', 'enabled', 'version', 'secretConfigured', 'createdAt', 'updatedAt'];
+  return Object.fromEntries(fields.filter((key) => Object.hasOwn(credential, key)).map((key) => [key, credential[key]]));
 }
 
 /**

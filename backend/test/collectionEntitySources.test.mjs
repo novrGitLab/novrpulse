@@ -65,3 +65,49 @@ test('safe read retries sign afresh; collection POST is never retried', async ()
   await assert.rejects(failing.startRun());
   assert.equal(calls, 1);
 });
+
+test('provider credential reads and writes expose metadata only and preserve literal secret bytes', async () => {
+  const calls = [];
+  const credential = { id: 'credential-id', name: 'Provider', authType: 'bearer', secretConfigured: true,
+    secret: 'must-not-escape', ciphertext: 'encrypted', secretSuffix: 'escape' };
+  const client = createCollectionClient(cfg, { fetchImpl: async (url, options) => {
+    calls.push({ url, options });
+    if (new URL(url).pathname === '/v1/provider-credentials' && options.method === 'GET')
+      return response({ credentials: [credential], nextOffset: null });
+    return response({ credential });
+  } });
+  const literal = 'literal$token!%2F+key';
+  const created = await client.createProviderCredential({ name: 'Provider', authType: 'bearer', allowedOrigin: 'https://provider.example', secret: literal });
+  assert.equal(JSON.parse(calls[0].options.body).secret, literal);
+  assert.equal(created.credential.secret, undefined);
+  assert.equal(created.credential.ciphertext, undefined);
+  assert.equal(created.credential.secretSuffix, undefined);
+  assert.equal((await client.listProviderCredentials())[0].secret, undefined);
+  await client.updateProviderCredential('credential-id', { enabled: false });
+  assert.equal(calls.at(-1).options.method, 'PATCH');
+});
+
+test('source mapping and PATCH preserve credentials and structured query configuration', async () => {
+  const request = { method: 'GET', query: { country: 'ng', limit: 3, tag: ['security', 'cloud'], search: 'cloud & privacy' } };
+  const configured = { ...source, credentialId: 'credential-id', request };
+  assert.deepEqual(mapCollectionSource(configured).request, request);
+  assert.equal(mapCollectionSource(configured).credentialId, 'credential-id');
+  let sent;
+  const client = createCollectionClient(cfg, { fetchImpl: async (_url, options) => {
+    sent = JSON.parse(options.body); return response({ source: configured });
+  } });
+  await client.updateSource(source.id, { credentialId: null, request });
+  assert.deepEqual(sent, { credentialId: null, request });
+});
+
+test('provider errors do not reflect a submitted secret', async () => {
+  const client = createCollectionClient(cfg, { fetchImpl: async () => response({ error: {
+    code: 'INVALID_PROVIDER_CREDENTIAL', message: 'bad sensitive-key', details: { secret: 'sensitive-key' },
+  } }, 400) });
+  await assert.rejects(client.createProviderCredential({ secret: 'sensitive-key' }), (error) => {
+    assert.equal(error.code, 'INVALID_PROVIDER_CREDENTIAL');
+    assert.equal(error.raw, undefined);
+    assert.ok(!error.message.includes('sensitive-key'));
+    return true;
+  });
+});
