@@ -4,7 +4,7 @@ import logger from '../../utils/logger.js';
 import config from '../../config/env.js';
 import { enabledCollectorSources, allSources } from './sources.js';
 import { novrPulseAdapter } from './adapter.js';
-import { createCollectionClient } from './collectionClient.js';
+import { createCollectionClient, mapCollectionSource } from './collectionClient.js';
 
 /**
  * Pull → store orchestration for the stateless collector (additive Phase 3).
@@ -67,10 +67,15 @@ async function pageAllItems(client, runId, pageSize) {
     const res = await client.getRunItems(runId, cursor, pageSize);
     const batch = res?.items ?? [];
     items.push(...batch);
-    if (res?.complete || !res?.nextCursor || batch.length === 0) break;
+    if (res?.complete === true) return items;
+    if (!res?.nextCursor || res.nextCursor === cursor) {
+      const error = new Error('Collector returned incomplete item pagination');
+      error.code = 'INVALID_PAGINATION';
+      throw error;
+    }
     cursor = res.nextCursor;
   }
-  return items;
+  throw Object.assign(new Error('Collector item page limit exceeded'), { code: 'PAGE_LIMIT' });
 }
 
 /**
@@ -95,14 +100,17 @@ export async function pullItemsAndCreateEvents({
   intervalMs = config.novrpulse.collection.pollIntervalMs,
   client,
   adapter = novrPulseAdapter,
+  entitySources = config.novrpulse.collection.entitySources,
 } = {}) {
   const api = client ?? createCollectionClient();
   const log = logger;
+  const inventory = entitySources ? (await api.listSources()).map(mapCollectionSource) : null;
 
   const { runId, status: startStatus } = await api.startRun({ sourceIds, maxAgeDays });
   log.info({ runId, startStatus, sourceIds: sourceIds ?? 'all-enabled' }, 'collection run started');
 
   const run = await awaitTerminal(api, runId, { maxPolls, intervalMs });
+  if (run.status === 'evicted') throw Object.assign(new Error('Collector run was evicted'), { code: 'RUN_EVICTED', runId });
 
   // A 'partial' run (some sources ok, some stale/failed) still carries valid
   // items — never discard them. A 'failed' run is only an error when it truly
@@ -128,14 +136,19 @@ export async function pullItemsAndCreateEvents({
 
   // Sources are resolved from the SHARED engine registry (the collector collects
   // the same registry), so `storeRun` can ensure every parent row exists first.
-  const selected = sourceIds?.length
+  const selected = inventory ? inventory.filter((s) => s.enabled && (sourceIds === undefined || sourceIds.includes(s.id))) : sourceIds !== undefined
     ? allSources().filter((s) => sourceIds.includes(s.id))
     : enabledCollectorSources();
 
-  const summary = await storeRun({ items, sources: selected }, { adapter, sources: selected, logger: log });
+  const sourceMap = new Map(selected.map((source) => [source.id, source]));
+  if (inventory && items.some((item) => !sourceMap.has(item.sourceId)))
+    throw Object.assign(new Error('Collector returned an item outside the selected source inventory'), { code: 'INVALID_SOURCE' });
+  const storedItems = inventory ? items.map((item) => ({ ...item, sourceRegion: sourceMap.get(item.sourceId).region })) : items;
+  const summary = await storeRun({ items: storedItems, sources: selected }, { adapter, sources: selected, logger: log });
+  if (adapter.recordSourceHealth) await adapter.recordSourceHealth(run.sources ?? [], run.ranAt);
 
   log.info({ runId, items: items.length, ...summary }, 'collection run pulled and stored');
-  return { runId, status: run.status, items: items.length, ...summary };
+  return { runId, status: run.status, items: items.length, sources: run.sources ?? [], ...summary };
 }
 
 /** Sleep helper for the poll loop. */

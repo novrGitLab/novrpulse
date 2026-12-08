@@ -20,7 +20,8 @@ const args = process.argv.slice(2);
 const commit = args.includes('--commit');
 const ageIdx = args.indexOf('--max-age-days');
 const maxAgeDays = ageIdx !== -1 ? Number(args[ageIdx + 1]) : undefined;
-const sourceIds = args.filter((a, i) => !a.startsWith('--') && i !== ageIdx + 1);
+const selectedIds = args.filter((a, i) => !a.startsWith('--') && !(ageIdx !== -1 && i === ageIdx + 1));
+const sourceIds = selectedIds.length ? selectedIds : undefined;
 
 if (!config.novrpulse.collection.consumerId || !process.env[config.novrpulse.collection.apiKey]) {
   console.error(
