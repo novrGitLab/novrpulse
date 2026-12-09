@@ -124,6 +124,8 @@ export async function pullItemsAndCreateEvents({
 
   const items = await pageAllItems(api, runId, pageSize);
 
+  if (run.status === 'failed' && items.length === 0 && adapter.recordSourceHealth)
+    await adapter.recordSourceHealth(run.sources ?? [], run.ranAt);
   if (run.status === 'failed') {
     if (items.length === 0) {
       const err = new Error(run.error ?? 'collection run failed');

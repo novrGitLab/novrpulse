@@ -1,6 +1,6 @@
 import config from '../src/config/env.js';
 import { pullItemsAndCreateEvents } from '../src/services/novrpulse/collectionPull.js';
-import { createCollectionClient } from '../src/services/novrpulse/collectionClient.js';
+import { createCollectionClient, resolveCredentials } from '../src/services/novrpulse/collectionClient.js';
 import { prisma } from '../src/utils/prisma.js';
 
 /**
@@ -23,7 +23,7 @@ const maxAgeDays = ageIdx !== -1 ? Number(args[ageIdx + 1]) : undefined;
 const selectedIds = args.filter((a, i) => !a.startsWith('--') && !(ageIdx !== -1 && i === ageIdx + 1));
 const sourceIds = selectedIds.length ? selectedIds : undefined;
 
-if (!config.novrpulse.collection.consumerId || !process.env[config.novrpulse.collection.apiKey]) {
+if (!config.novrpulse.collection.consumerId || !resolveCredentials().secret) {
   console.error(
     '[collect-pull] collector is not configured. Set NP_COLLECTION_CONSUMER_ID, NP_COLLECTION_KEY_ID and NP_COLLECTION_SECRET.',
   );

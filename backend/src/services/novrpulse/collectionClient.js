@@ -181,7 +181,7 @@ export function signRequest({ method, path, query = '', body = '', credentials, 
 /** Translate application-owned source configuration into Pulse's storage contract. */
 export function mapCollectionSource(source) {
   if (!source || typeof source.sourceCode !== 'string' || source.id !== source.sourceCode ||
-      typeof source.endpointUrl !== 'string' || typeof source.name !== 'string')
+      (typeof source.endpointUrl !== 'string' && !(source.enabled === false && source.endpointUrl === null)) || typeof source.name !== 'string')
     throw new CollectionApiError('Invalid collector source', { code: 'INVALID_RESPONSE' });
   const metadata = source.metadata ?? {};
   const types = { 'rss-v1': 'rss', 'wordpress-v1': 'wp-rest', 'json-api-v1': 'json' };
@@ -223,7 +223,9 @@ function isLoopbackUrl(url) {
  */
 export function resolveCredentials(cfg = config.novrpulse?.collection) {
   if (!cfg) throw new CollectionTransportError('novrpulse.collection is not configured', { configError: true });
-  const secret = process.env[cfg.apiKey] ?? '';
+  const mode = cfg.authMode ?? 'hmac';
+  if (!['hmac', 'api_key'].includes(mode)) throw new CollectionTransportError('Invalid collector authentication mode', { configError: true });
+  const secret = process.env[mode === 'api_key' ? (cfg.apiKeyEnv ?? 'NP_COLLECTION_API_KEY') : cfg.apiKey] ?? '';
   return { consumerId: cfg.consumerId, keyId: cfg.keyId, secret };
 }
 
@@ -295,7 +297,9 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       throw new CollectionTransportError(`collection secret env ${cfg.apiKey} is not set`, { configError: true });
     }
 
-    const headers = signRequest({
+    const headers = (cfg.authMode ?? 'hmac') === 'api_key' ? {
+      'X-Entity-Code': credentials.consumerId, 'X-Key-Id': credentials.keyId, 'X-Api-Key': credentials.secret,
+    } : signRequest({
       method,
       path,
       query: rawQuery,

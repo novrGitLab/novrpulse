@@ -79,3 +79,7 @@ Run exactly one collector replica. Source/run ownership and credential rotation 
 enforced by the collector; verify with provisioned credentials during deployment.
 This change's automated tests use contract fixtures and do not provision or modify
 the adjacent collector service or production credentials.
+
+## API-key authentication
+
+Set NP_COLLECTION_AUTH_MODE=api_key, NP_COLLECTION_API_KEY to the issued secret, and NP_COLLECTION_KEY_ID to its key ID. NP_COLLECTION_CONSUMER_ID remains the entity code (pulse), not the entity UUID. HMAC remains the default and uses NP_COLLECTION_SECRET. Enable NP_COLLECTION_ENTITY_SOURCES=true after provisioning. Neither secret belongs in browser code. Disabled imported sources may have null endpoints; they remain visible but are not collection candidates. Failed empty runs record source health before reporting failure.

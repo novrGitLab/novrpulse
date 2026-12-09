@@ -111,3 +111,40 @@ test('provider errors do not reflect a submitted secret', async () => {
     return true;
   });
 });
+
+
+test('disabled imported sources without endpoints do not block collection', async () => {
+  let started = false;
+  const disabled = { ...source, id: 'cbn', sourceCode: 'cbn', enabled: false, endpointUrl: null, adapterKey: 'unsupported', metadata: { url: 'https://www.cbn.gov.ng' } };
+  assert.equal(mapCollectionSource(disabled).feedUrl, null);
+  await pullItemsAndCreateEvents({ entitySources: true, client: {
+    listSources: async () => [disabled, source],
+    startRun: async () => { started = true; return { runId: 'run' }; },
+    getRun: async () => ({ status: 'completed', sources: [] }),
+    getRunItems: async () => ({ items: [], complete: true }),
+  }, adapter: { upsertSource: async () => {}, storeBatch: async () => ({}) } });
+  assert.equal(started, true);
+});
+
+test('failed empty runs record health before propagating failure', async () => {
+  let health;
+  await assert.rejects(pullItemsAndCreateEvents({ entitySources: false, client: {
+    startRun: async () => ({ runId: 'run' }),
+    getRun: async () => ({ status: 'failed', sources: [{ sourceId: source.id, ok: false }] }),
+    getRunItems: async () => ({ items: [], complete: true }),
+  }, adapter: { recordSourceHealth: async rows => { health = rows; } } }), { code: 'RUN_FAILED' });
+  assert.equal(health[0].ok, false);
+});
+
+test('API key mode sends entity headers without HMAC and preserves secret bytes', async () => {
+  process.env.ENTITY_API_TEST = 'literal-api-key';
+  try {
+    const client = createCollectionClient({ ...cfg, authMode: 'api_key', apiKeyEnv: 'ENTITY_API_TEST' }, { fetchImpl: async (_url, options) => {
+      assert.equal(options.headers['X-Entity-Code'], 'pulse');
+      assert.equal(options.headers['X-Api-Key'], 'literal-api-key');
+      assert.equal(options.headers['X-Signature'], undefined);
+      return response({ status: 'completed' });
+    } });
+    await client.getRun('run');
+  } finally { delete process.env.ENTITY_API_TEST; }
+});

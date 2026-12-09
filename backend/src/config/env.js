@@ -221,6 +221,8 @@ export const config = {
       consumerId: process.env.NP_COLLECTION_CONSUMER_ID || '',
       keyId: process.env.NP_COLLECTION_KEY_ID || '',
       // NAME of the env var holding the shared HMAC secret (never the value).
+      authMode: process.env.NP_COLLECTION_AUTH_MODE || 'hmac',
+      apiKeyEnv: 'NP_COLLECTION_API_KEY',
       apiKey: 'NP_COLLECTION_SECRET',
       timeoutMs: asInt('NP_COLLECTION_TIMEOUT_MS', 15_000),
 
