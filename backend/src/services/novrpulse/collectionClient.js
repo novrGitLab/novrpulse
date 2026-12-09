@@ -174,6 +174,28 @@ export function signRequest({ method, path, query = '', body = '', credentials, 
     'X-Content-SHA256': bodyHash,
     'X-Signature': signature,
   };
+
+
+}
+
+/** Translate application-owned source configuration into Pulse's storage contract. */
+export function mapCollectionSource(source) {
+  if (!source || typeof source.sourceCode !== 'string' || source.id !== source.sourceCode ||
+      (typeof source.endpointUrl !== 'string' && !(source.enabled === false && source.endpointUrl === null)) || typeof source.name !== 'string')
+    throw new CollectionApiError('Invalid collector source', { code: 'INVALID_RESPONSE' });
+  const metadata = source.metadata ?? {};
+  const types = { 'rss-v1': 'rss', 'wordpress-v1': 'wp-rest', 'json-api-v1': 'json' };
+  return {
+    id: source.sourceCode, name: source.name, enabled: source.enabled === true,
+    feedUrl: source.endpointUrl, url: metadata.url || source.endpointUrl,
+    type: types[source.adapterKey] || 'unsupported', parser: types[source.adapterKey] || 'unsupported',
+    adapterKey: source.adapterKey, config: source.config ?? {}, metadata,
+    credentialId: source.credentialId ?? null, request: source.request ?? { method: 'GET', query: {} },
+    region: metadata.region ?? 'GLOBAL', tier: metadata.tier,
+    functions: Array.isArray(metadata.functions) ? metadata.functions : [],
+    licence: metadata.licence ?? 'unknown', paywall: metadata.paywall === true,
+    hasRss: source.adapterKey === 'rss-v1', status: metadata.status,
+  };
 }
 
 /** True only for a strictly loopback host — the scoped opt-in for a local collector. */
@@ -201,7 +223,9 @@ function isLoopbackUrl(url) {
  */
 export function resolveCredentials(cfg = config.novrpulse?.collection) {
   if (!cfg) throw new CollectionTransportError('novrpulse.collection is not configured', { configError: true });
-  const secret = process.env[cfg.apiKey] ?? '';
+  const mode = cfg.authMode ?? 'hmac';
+  if (!['hmac', 'api_key'].includes(mode)) throw new CollectionTransportError('Invalid collector authentication mode', { configError: true });
+  const secret = process.env[mode === 'api_key' ? (cfg.apiKeyEnv ?? 'NP_COLLECTION_API_KEY') : cfg.apiKey] ?? '';
   return { consumerId: cfg.consumerId, keyId: cfg.keyId, secret };
 }
 
@@ -249,7 +273,17 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
    * @param {unknown} [opts.body]
    * @returns {Promise<object>} the parsed JSON body
    */
-  async function send(method, pathname, { query, body } = {}) {
+  async function send(method, pathname, options = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+      try { return await sendOnce(method, pathname, options); }
+      catch (error) {
+        const retryable = (error instanceof CollectionTransportError && !error.configError) || error.status === 429 || error.status >= 500;
+        if (method !== 'GET' || !retryable || attempt >= 2) throw error;
+        await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs ?? 500 * (2 ** attempt)));
+      }
+    }
+  }
+  async function sendOnce(method, pathname, { query, body } = {}) {
     const url = new URL(pathname, base);
     const bodyText = body === undefined ? '' : JSON.stringify(body);
     // Sign the query exactly as it is sent on the wire: `rawQuery` is set as the
@@ -263,7 +297,9 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       throw new CollectionTransportError(`collection secret env ${cfg.apiKey} is not set`, { configError: true });
     }
 
-    const headers = signRequest({
+    const headers = (cfg.authMode ?? 'hmac') === 'api_key' ? {
+      'X-Entity-Code': credentials.consumerId, 'X-Key-Id': credentials.keyId, 'X-Api-Key': credentials.secret,
+    } : signRequest({
       method,
       path,
       query: rawQuery,
@@ -309,14 +345,49 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
     const parsed = await safeJson(res);
     if (!res.ok) {
       const code = parsed?.error?.code ?? `HTTP_${res.status}`;
-      const message = parsed?.error?.message ?? `collection ${method} ${path} → ${res.status}`;
+      const sensitiveOperation = pathname.startsWith('/v1/provider-credentials');
+      const message = sensitiveOperation ? 'Collector provider credential request failed' :
+        parsed?.error?.message ?? `collection ${method} ${path} → ${res.status}`;
       // Never surface a secret/signature: `parsed` is the server's error envelope.
-      throw new CollectionApiError(message, { status: res.status, code, raw: parsed });
+      const error = new CollectionApiError(message, { status: res.status, code });
+      const retryAfter = res.headers?.get?.('retry-after');
+      if (retryAfter) {
+        const milliseconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(milliseconds)) error.retryAfterMs = Math.max(0, Math.min(milliseconds, 30000));
+      }
+      throw error;
     }
+    if (res.status !== 204 && !parsed) throw new CollectionApiError('Invalid collector JSON response', { code: 'INVALID_RESPONSE' });
     return parsed ?? {};
   }
 
   return {
+    async listProviderCredentials() {
+      return (await listPages('/v1/provider-credentials', 'credentials')).map(providerCredentialMetadata);
+    },
+    async getProviderCredential(id) {
+      const out = await send('GET', `/v1/provider-credentials/${encodeURIComponent(id)}`);
+      return { credential: providerCredentialMetadata(out.credential) };
+    },
+    async createProviderCredential(credential) {
+      const out = await send('POST', '/v1/provider-credentials', { body: credential });
+      return { credential: providerCredentialMetadata(out.credential) };
+    },
+    async updateProviderCredential(id, changes) {
+      const out = await send('PATCH', `/v1/provider-credentials/${encodeURIComponent(id)}`, { body: changes });
+      return { credential: providerCredentialMetadata(out.credential) };
+    },
+    async listSources() {
+      return listPages('/v1/sources', 'sources');
+    },
+    async listLicences() {
+      return listPages('/v1/licences', 'licences');
+    },
+    async getAdapters() { return send('GET', '/v1/adapters'); },
+    async getSource(id) { return send('GET', `/v1/sources/${encodeURIComponent(id)}`); },
+    async createSource(source) { return send('POST', '/v1/sources', { body: source }); },
+    async updateSource(id, changes) { return send('PATCH', `/v1/sources/${encodeURIComponent(id)}`, { body: changes }); },
+    async deleteRun(id) { return send('DELETE', `/v1/runs/${encodeURIComponent(id)}`); },
     /**
      * POST /v1/collections — start a collection run (scope runs:create).
      * @param {object} [params]
@@ -329,6 +400,8 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       if (sourceIds !== undefined) body.sourceIds = sourceIds;
       if (maxAgeDays !== undefined) body.maxAgeDays = maxAgeDays;
       const out = await send('POST', '/v1/collections', { body });
+      if (typeof out.runId !== 'string' || !out.runId)
+        throw new CollectionApiError('Collector start response has no run ID; reconcile before starting again', { code: 'AMBIGUOUS_START' });
       return { runId: out.runId, status: out.status };
     },
 
@@ -355,6 +428,28 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       return send('GET', `/v1/runs/${encodeURIComponent(runId)}/items`, { query });
     },
   };
+  async function listPages(path, key) {
+    const rows = [];
+    let offset = 0;
+    for (let page = 0; page < 1000; page += 1) {
+      const result = await send('GET', path, { query: { limit: 100, offset } });
+      if (!Array.isArray(result[key])) throw new CollectionApiError('Invalid collector source listing', { code: 'INVALID_RESPONSE' });
+      rows.push(...result[key]);
+      if (result.nextOffset === null) return rows;
+      if (!Number.isInteger(result.nextOffset) || result.nextOffset <= offset)
+        throw new CollectionApiError('Invalid collector source pagination', { code: 'INVALID_RESPONSE' });
+      offset = result.nextOffset;
+    }
+    throw new CollectionApiError('Collector source pagination limit exceeded', { code: 'PAGE_LIMIT' });
+  }
+}
+
+/** Explicit projection prevents stored secrets or ciphertext reaching callers. */
+export function providerCredentialMetadata(credential) {
+  if (!credential || typeof credential.id !== 'string')
+    throw new CollectionApiError('Invalid provider credential response', { code: 'INVALID_RESPONSE' });
+  const fields = ['id', 'name', 'authType', 'headerName', 'allowedOrigin', 'enabled', 'version', 'secretConfigured', 'createdAt', 'updatedAt'];
+  return Object.fromEntries(fields.filter((key) => Object.hasOwn(credential, key)).map((key) => [key, credential[key]]));
 }
 
 /**

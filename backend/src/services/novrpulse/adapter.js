@@ -32,6 +32,16 @@ async function upsertSource(source) {
   return prisma.npSource.upsert({ where: { id: source.id }, update: data, create: { id: source.id, ...data } });
 }
 
+async function recordSourceHealth(sources, ranAt) {
+  const timestamp = ranAt && !Number.isNaN(Date.parse(ranAt)) ? new Date(ranAt) : new Date();
+  for (const source of sources) {
+    await prisma.npSource.updateMany({ where: { id: source.sourceId }, data: {
+      canaryOk: source.ok === true,
+      ...(source.ok === true && { lastSuccessAt: timestamp }),
+    } });
+  }
+}
+
 async function findRawByHash(contentHash) {
   return prisma.npRawDocument.findUnique({ where: { contentHash } });
 }
@@ -96,7 +106,7 @@ async function attachEventSource(eventId, rawDocumentId) {
  * @returns {{ isCybersecurity?:boolean, isThreatIntel?:boolean, cyberRegion:'NG'|'AF'|'GLOBAL'|null }}
  */
 function pretagFlags(item) {
-  const region = getSource(item.sourceId)?.region;
+  const region = item.sourceRegion ?? getSource(item.sourceId)?.region;
   const tag = pretagEvent({ title: item.title, summary: item.summary, region });
   const flags = { cyberRegion: tag.cyberRegion ?? null };
   if (tag.isCybersecurity) flags.isCybersecurity = true;
@@ -201,6 +211,7 @@ export const novrPulseAdapter = {
   createEvent,
   attachEventSource,
   storeBatch,
+  recordSourceHealth,
 };
 
 export default novrPulseAdapter;

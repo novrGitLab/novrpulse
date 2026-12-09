@@ -215,11 +215,14 @@ export const config = {
       // before the cutover. Flipping it to `true` is the only change needed to
       // switch the path. Tests may override the resolved value at the call site.
       enabled: (process.env.NP_COLLECTION_ENABLED ?? 'false').toLowerCase() === 'true',
+      entitySources: (process.env.NP_COLLECTION_ENTITY_SOURCES ?? 'false').toLowerCase() === 'true',
 
       baseUrl: process.env.NP_COLLECTION_BASE_URL || 'http://localhost:4100',
       consumerId: process.env.NP_COLLECTION_CONSUMER_ID || '',
       keyId: process.env.NP_COLLECTION_KEY_ID || '',
       // NAME of the env var holding the shared HMAC secret (never the value).
+      authMode: process.env.NP_COLLECTION_AUTH_MODE || 'hmac',
+      apiKeyEnv: 'NP_COLLECTION_API_KEY',
       apiKey: 'NP_COLLECTION_SECRET',
       timeoutMs: asInt('NP_COLLECTION_TIMEOUT_MS', 15_000),
 
