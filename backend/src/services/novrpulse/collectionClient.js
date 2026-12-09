@@ -387,6 +387,7 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
     async getSource(id) { return send('GET', `/v1/sources/${encodeURIComponent(id)}`); },
     async createSource(source) { return send('POST', '/v1/sources', { body: source }); },
     async updateSource(id, changes) { return send('PATCH', `/v1/sources/${encodeURIComponent(id)}`, { body: changes }); },
+    async deleteSource(id) { return send('DELETE', '/v1/sources/'+encodeURIComponent(id)); },
     async deleteRun(id) { return send('DELETE', `/v1/runs/${encodeURIComponent(id)}`); },
     /**
      * POST /v1/collections — start a collection run (scope runs:create).
