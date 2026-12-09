@@ -60,6 +60,7 @@ const NAV_GROUPS: { label: string; items: NavItemSpec[] }[] = [
       { to: '/contacts', label: 'Contacts', icon: Users },
       { to: '/segments', label: 'Segments', icon: UsersRound },
       { to: '/suppressions', label: 'Suppressions', icon: ShieldAlert },
+      { to: '/admin/sources', label: 'Collection sources', icon: Rss, adminOnly: true },
       { to: '/staff-access', label: 'Staff access', icon: StaffAccess, adminOnly: true },
     ],
   },

@@ -148,3 +148,8 @@ test('API key mode sends entity headers without HMAC and preserves secret bytes'
     await client.getRun('run');
   } finally { delete process.env.ENTITY_API_TEST; }
 });
+
+test('delete source uses the authenticated collector endpoint',async()=>{
+ let captured;const client=createCollectionClient(cfg,{fetchImpl:async(url,options)=>{captured={url,options};return new Response(null,{status:204})}});
+ await client.deleteSource('custom.news');assert.equal(captured.options.method,'DELETE');assert.equal(new URL(captured.url).pathname,'/v1/sources/custom.news');
+});

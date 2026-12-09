@@ -34,8 +34,8 @@ const request = Joi.object({
     Joi.alternatives().try(queryScalar, Joi.array().items(queryScalar).min(1).max(20))).max(50),
 }).unknown(false);
 const sourceFields = {
-  name: Joi.string().trim().min(1).max(300), endpointUrl: Joi.string().uri({ scheme: ['https', 'http'] }).max(4000),
-  adapterKey: Joi.string().valid('rss-v1', 'wordpress-v1', 'json-api-v1', 'unsupported'),
+  name: Joi.string().trim().min(1).max(300), endpointUrl: Joi.string().uri({ scheme: ['https', 'http'] }).max(4000).allow(null),
+  adapterKey: Joi.string().valid('rss-v1', 'wordpress-v1', 'json-api-v1', 'html-v1', 'event-jsonld-v1', 'unsupported'),
   enabled: Joi.boolean(), config: Joi.object().unknown(true), metadata: Joi.object().unknown(true),
   credentialId: Joi.string().uuid().allow(null), request,
 };
@@ -69,6 +69,7 @@ router.get('/sources', endpoint(async (api) => ({ sources: await api.listSources
 router.post('/sources', endpoint((api, value) => api.createSource(value), sourceCreate));
 router.get('/sources/:id', endpoint((api, _value, id) => api.getSource(id), null, sourceCode));
 router.patch('/sources/:id', endpoint((api, value, id) => api.updateSource(id, value), sourcePatch, sourceCode));
+router.delete('/sources/:id', endpoint((api, _value, id) => api.deleteSource(id), null, sourceCode));
 router.get('/adapters', endpoint((api) => api.getAdapters()));
 router.get('/licences', endpoint(async (api) => ({ licences: await api.listLicences() })));
 export default router;
