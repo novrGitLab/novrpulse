@@ -384,6 +384,18 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       return listPages('/v1/licences', 'licences');
     },
     async getAdapters() { return send('GET', '/v1/adapters'); },
+    /**
+     * POST /v1/sources/probe - source auto-detect (scope sources:write).
+     * The probe never saves anything; it returns the verdict, a ready-to-save
+     * draft (when saveable), draftValid/draftError, and a per-attempt trace.
+     * The response is passed through as-is by the Pulse proxy route.
+     * @param {object} probe
+     * @param {string} probe.url         pasted URL (scheme optional)
+     * @param {string} [probe.name]      caller-supplied name hint for the draft
+     * @param {string} [probe.sourceCode] caller-supplied sourceCode hint
+     * @returns {Promise<object>} the collector probe envelope
+     */
+    async probeSource(probe) { return send('POST', '/v1/sources/probe', { body: probe }); },
     async getSource(id) { return send('GET', `/v1/sources/${encodeURIComponent(id)}`); },
     async createSource(source) { return send('POST', '/v1/sources', { body: source }); },
     async updateSource(id, changes) { return send('PATCH', `/v1/sources/${encodeURIComponent(id)}`, { body: changes }); },
