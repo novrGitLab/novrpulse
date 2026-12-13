@@ -6,7 +6,7 @@ import { parsers } from './parse/index.js';
  * Mirror of docs/novrpulse/00-source-register.md and the reviewed
  * NovrPulse_Sources.xlsx (docs/novrpulse/08-source-register-review.md). The
  * markdown register stays the authoritative allowlist; this is the executable
- * subset. Adding a source here means adding a row there first (source policy §1).
+ * subset. Adding a source here means adding a row there first (source policy Â§1).
  *
  * `enabled: true` means the source is collected today. It is set only for
  * sources whose endpoint was VERIFIED working and fresh on 2026-11-17. Sources
@@ -14,7 +14,7 @@ import { parsers } from './parse/index.js';
  * kept with `enabled: false` and a `status` explaining why — never silently
  * dropped, so the register stays honest.
  *
- * `licence` is `unknown` everywhere until checked (policy §1). Collection is
+ * `licence` is `unknown` everywhere until checked (policy Â§1). Collection is
  * RSS/API-only meanwhile; HTML scraping of an unknown-licence source is forbidden.
  *
  * @typedef {'rss'|'html'|'pdf'|'api'|'json'} SourceType
@@ -37,12 +37,169 @@ import { parsers } from './parse/index.js';
  * @property {object} [headers]     extra request headers; values may be '{env:VAR}' templates
  * @property {object} [map]         JSON field map for parser 'json' (itemPath + fields)
  * @property {string} [parser]      explicit parser key (defaults to type)
+ * @property {object} [search]      search-discovery config: `{ provider, query }`
+ * @property {boolean} [noFullText] search sources never fetch a result page
  * @property {string} [note]
  */
 
+/**
+ * Search discovery is an ORDINARY source row: a fixed provider endpoint plus a
+ * JSON `request` query. There is no separate dispatcher, provider, or parser;
+ * the standard `fetch → parse(jsonMap) → canary → freshness` path runs it.
+ *
+ * Bravery entries share the fixed Web Search endpoint (the query lives in
+ * `request.query.q`, never in the URL) and the same JSON map. The four
+ * NewsCatcher entries keep the pre-existing `results`/`published_at` map.
+ * Both are `noFullText` (snippets only; result pages are never fetched).
+ *
+ * Credentials: a Brave request is authenticated by the COLLECTOR's own
+ * `BRAVE_SEARCH_API_KEY` environment secret, injected by the transport at the
+ * actual dispatch. Brave entries therefore carry NO header template and are
+ * never attached to an app provider credential — the registry stays free of
+ * any encrypted key duplication. NewsCatcher keeps its env header template.
+ */
+const SEARCH_BRAVE_ENDPOINT = 'https://api.search.brave.com/res/v1/web/search';
+
+/**
+ * The exact fixed Brave Web Search endpoint, exported so the SERVER can reject a
+ * caller-attached provider credential for it using the SAME definition the
+ * transport uses to decide "this request is Brave" (see
+ * `isBraveSearchEndpoint` in `./fetch/index.js`). Matching is HTTPS-only,
+ * hostname `api.search.brave.com`, the default port, path `/res/v1/web/search`,
+ * no userinfo and no fragment.
+ *
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isManagedBraveEndpoint(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === 'https:' &&
+    u.hostname === 'api.search.brave.com' &&
+    u.port === '' &&
+    !u.username &&
+    !u.password &&
+    !u.hash &&
+    u.pathname === '/res/v1/web/search';
+}
+
+const SEARCH_NEWSCATCHER_BASE = 'https://api.newscatcherapi.com/news-api/search';
+const SEARCH_NEWSCATCHER_KEY_ENV = 'NEWSCATCHER_API_KEY';
+
+/** The exact eight Brave daily queries, in execution order. */
+const BRAVE_QUERIES = Object.freeze([
+  'Nigeria cybersecurity news',
+  'Nigeria data breach',
+  'Nigeria cyberattack ransomware',
+  'Africa cybersecurity breach',
+  'ransomware attack',
+  'data breach disclosed',
+  'CISA known exploited vulnerability',
+  'zero-day vulnerability exploited patch',
+]);
+
+/** Brave's JSON map: results live at `web.results`; Brave exposes `page_age`. */
+function braveMap() {
+  return {
+    itemPath: 'web.results',
+    fields: {
+      title: 'title',
+      link: 'url',
+      publishedAt: 'page_age',
+      content: 'description',
+    },
+  };
+}
+
+/** The four NewsCatcher queries (region NG), sharing the existing map. */
+const NEWSCATCHER_QUERIES = Object.freeze([
+  { id: 'newscatcher-ng-cyber', name: 'NewsCatcher — Nigeria cybersecurity', query: 'Nigeria cybersecurity' },
+  { id: 'newscatcher-ng-attack', name: 'NewsCatcher — Nigeria cyberattack', query: 'Nigeria cyberattack OR data breach' },
+  { id: 'newscatcher-ng-ransomware', name: 'NewsCatcher — Nigeria ransomware', query: 'Nigeria ransomware OR fraud' },
+  { id: 'newscatcher-africa-cyber', name: 'NewsCatcher — Africa cybersecurity', query: 'Africa cybersecurity breach' },
+]);
+
+/** The existing declarative JSON map for a NewsCatcher response. */
+function newscatcherMap() {
+  return {
+    itemPath: 'results',
+    fields: { title: 'title', link: 'url', publishedAt: 'published_at', content: 'summary' },
+  };
+}
+
+function newscatcherEntry({ id, name, query }) {
+  return {
+    id,
+    name,
+    url: 'https://www.newscatcherapi.com',
+    region: 'NG',
+    tier: 2,
+    functions: [7, 8],
+    type: 'json',
+    parser: 'json',
+    hasRss: false,
+    // The query lives in `request.query.q`, not in the URL.
+    feedUrl: SEARCH_NEWSCATCHER_BASE,
+    request: { method: 'GET', query: { q: query } },
+    headers: { 'x-api-key': `{env:${SEARCH_NEWSCATCHER_KEY_ENV}}` },
+    map: newscatcherMap(),
+    licence: 'licensed',
+    paywall: false,
+    owner: 'operator',
+    enabled: true,
+    status: 'verified',
+    noFullText: true,
+    note: 'Licensed News API (free plan, commercial data rights). Snippets only (title+summary); the result page is never fetched. Key in NEWSCATCHER_API_KEY env, never in the registry.',
+  };
+}
+
+function braveSlug(query) {
+  return `brave-search-${query.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+}
+
+function braveEntry(query) {
+  return {
+    id: braveSlug(query),
+    name: `Brave Search — ${query}`,
+    url: 'https://search.brave.com',
+    region: 'NG',
+    tier: 2,
+    functions: [7, 8],
+    type: 'json',
+    parser: 'json',
+    hasRss: false,
+    // Fixed endpoint; the query NEVER appears in the URL (see `request`).
+    feedUrl: SEARCH_BRAVE_ENDPOINT,
+    request: {
+      method: 'GET',
+      query: { q: query, freshness: 'pd', count: 20, country: 'ALL', search_lang: 'en', safesearch: 'moderate' },
+    },
+    map: braveMap(),
+    licence: 'unknown',
+    paywall: false,
+    owner: 'operator',
+    enabled: true,
+    status: 'verified',
+    noFullText: true,
+    note: 'Brave Web Search discovery via the standard JSON path. `page_age` is a page-published OR page-modified date, not necessarily the original publication time. Snippets only; result pages are never fetched. Authenticated by the collector server-side BRAVE_SEARCH_API_KEY environment secret; no provider credential is attached.',
+  };
+}
+
 /** @type {Source[]} */
 export const SOURCES = [
-  // ── Tier 1: Nigerian regulators & CERTs (the identity / unique value) ───────
+  // ── Search discovery: NewsCatcher (4) + Brave (8) ─────────────────────────
+  // Additive discovery over the same neutral item contract. Every entry is an
+  // ordinary JSON source: fixed endpoint + `request.query`, `json` parser and
+  // the declarative map below. All are registry-enabled per the owner brief;
+  // DB-owned sources stay the production authority.
+  ...NEWSCATCHER_QUERIES.map(newscatcherEntry),
+  ...BRAVE_QUERIES.map(braveEntry),
+
+  // â”€â”€ Tier 1: Nigerian regulators & CERTs (the identity / unique value) â”€â”€â”€â”€â”€â”€â”€
   {
     id: 'cbn',
     name: 'Central Bank of Nigeria',
@@ -175,7 +332,7 @@ export const SOURCES = [
     note: 'NGO: awareness + scholarships. Confirm URL/activity and feed before enabling.',
   },
 
-  // ── Tier 2: Nigerian tech (the local spine) ─────────────────────────────────
+  // â”€â”€ Tier 2: Nigerian tech (the local spine) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   {
     id: 'techpoint',
     name: 'Techpoint Africa',
@@ -313,7 +470,7 @@ export const SOURCES = [
     note: 'Technology category feed. Main site WAF-blocks bots; feed reachable.',
   },
 
-  // ── Tier 3: Nigerian general press (supplement, keyword-filtered) ───────────
+  // â”€â”€ Tier 3: Nigerian general press (supplement, keyword-filtered) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   {
     id: 'ncs-training',
     name: 'National Cyber Security Training Academy',
@@ -364,34 +521,6 @@ export const SOURCES = [
     enabled: true,
     status: 'verified',
     note: 'Verified 2026-12-05: tag feed 10 items, newest 2026-11-25; trailing slash required (no slash = 403). Cyber-only slice of TechCabal main feed.',
-  },
-  {
-    id: 'newscatcher-ng-cyber',
-    name: 'NewsCatcher — Nigeria cybersecurity',
-    url: 'https://www.newscatcherapi.com',
-    region: 'NG',
-    tier: 2,
-    functions: [7, 8],
-    type: 'json',
-    parser: 'json',
-    hasRss: false,
-    feedUrl: 'https://api.newscatcherapi.com/news-api/search?q=Nigeria%20cybersecurity',
-    headers: { 'x-api-key': '{env:NEWSCATCHER_API_KEY}' },
-    map: {
-      itemPath: 'results',
-      fields: {
-        title: 'title',
-        link: 'url',
-        publishedAt: 'published_at',
-        content: 'summary',
-      },
-    },
-    licence: 'licensed',
-    paywall: false,
-    owner: 'operator',
-    enabled: true,
-    status: 'verified',
-    note: 'Licensed News API (free plan, commercial data rights; 10,000 credits/30 days, ~5 credits/search, 1 req/s). Verified 2026-12-05: /search "Nigeria cybersecurity" returned 20 ranked results, 7-day window, ~2s; NG outlets (Punch, Guardian NG, BusinessDay, Leadership, ThisDay). Items carry title+summary only (no full text); key lives in NEWSCATCHER_API_KEY env, never in the registry.',
   },
   {
     id: 'punch',
@@ -562,7 +691,7 @@ export const SOURCES = [
     note: 'Feed returned 0 items on probe. Partly paywalled — republish limits apply.',
   },
 
-  // ── Tier 4: global security (the daily-volume filler, NG/AF-relevant) ───────
+  // â”€â”€ Tier 4: global security (the daily-volume filler, NG/AF-relevant) â”€â”€â”€â”€â”€â”€â”€
   {
     id: 'bleepingcomputer',
     name: 'BleepingComputer',
@@ -666,7 +795,7 @@ export const SOURCES = [
     note: 'Global filler. Security policy/incidents. Filter for NG/AF relevance.',
   },
 
-  // ── Tier 4 (other region): West Africa + wider Africa, verified where possible
+  // â”€â”€ Tier 4 (other region): West Africa + wider Africa, verified where possible
   {
     id: 'itweb.africa',
     name: 'ITWeb Africa',
@@ -870,4 +999,33 @@ export function registryStats() {
   return { total: SOURCES.length, enabled: enabledCollectorSources().length, byStatus };
 }
 
-export default { SOURCES, allSources, getSource, sourcesByTier, enabledCollectorSources, registryStats };
+/**
+ * Frozen registry counts. A count change is a data change: edit this object in
+ * the SAME change that adds or removes a source.
+ *
+ * 46-entry baseline + 4 NewsCatcher (one folds the pre-existing
+ * `newscatcher-ng-cyber`) + 8 Brave daily queries = 57 total. All 11 search
+ * entries are now ENABLED as ordinary JSON sources per the owner brief, so
+ * enabled = baseline 23 + 11 = 34 (no `gated` metadata any more).
+ *
+ * NOTE: `enabled` here is a REGISTRY flag count, NOT the dispatchable set
+ * (`enabledCollectorSources()` also requires a feedUrl and a known parser).
+ * Tests pin that dispatchable array explicitly rather than comparing this
+ * object to a count derived from it.
+ */
+export const REGISTRY_COUNTS = Object.freeze({ total: 57, enabled: 34 });
+
+/**
+ * Engine source files that must stay BYTE-IDENTICAL across the two copies
+ * (`vendor/ingest` here, `packages/ingest` in novrcampaign). The two copies
+ * already diverged in `parse/*` and `pipeline.js` before search discovery; the
+ * shared surface is the registry (search sources are now plain registry rows —
+ * there is no separate search layer). A search source is never full-text
+ * enriched (`noFullText` is enforced by endpoint identity in BOTH pipeline
+ * copies), so the registry stays behaviour-identical even where the
+ * national-event pipeline differs. Every file listed here is RAW-BYTE identical.
+ */
+export const MIRRORED_FILES = Object.freeze([
+  'src/sources.js',
+]);
+export default { SOURCES, allSources, getSource, sourcesByTier, enabledCollectorSources, registryStats, REGISTRY_COUNTS, MIRRORED_FILES, isManagedBraveEndpoint };

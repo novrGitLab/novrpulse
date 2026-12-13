@@ -43,6 +43,21 @@ const sourceCreate = Joi.object({ ...sourceFields, sourceCode,
   name: sourceFields.name.required(), endpointUrl: sourceFields.endpointUrl.required(), adapterKey: sourceFields.adapterKey.required(),
 }).unknown(false);
 const sourcePatch = Joi.object(sourceFields).min(1).unknown(false);
+const sourceCodeOptional = Joi.string().pattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).max(200);
+// Probe input: the scheme is optional (the collector normalises it), so the
+// URL is a plain string here — the collector's SSRF guard is the authority.
+// `name`/`sourceCode` are caller hints for the draft; both are optional.
+const probeSchema = Joi.object({
+  url: Joi.string().trim().min(1).max(4000).required(),
+  name: Joi.string().trim().min(1).max(200),
+  sourceCode: sourceCodeOptional,
+}).unknown(false);
+const collectionsSchema = Joi.object({
+  sourceIds: Joi.array().items(sourceCodeOptional.required()).min(1).max(50).required(),
+  maxAgeDays: Joi.number().integer().min(1).max(365),
+}).unknown(false);
+// Collector run ids are base64url random strings, not UUIDs.
+const runId = Joi.string().pattern(/^[A-Za-z0-9_-]{1,64}$/).required();
 
 // Validation errors never echo a submitted provider secret. Collector errors keep
 // their actionable code/status but omit upstream text and details at this boundary.
@@ -66,6 +81,45 @@ router.post('/provider-credentials', endpoint((api, value) => api.createProvider
 router.get('/provider-credentials/:id', endpoint((api, _value, id) => api.getProviderCredential(id), null, uuid));
 router.patch('/provider-credentials/:id', endpoint((api, value, id) => api.updateProviderCredential(id, value), credentialPatch, uuid));
 router.get('/sources', endpoint(async (api) => ({ sources: await api.listSources() })));
+
+// Source auto-detect: proxy to the collector's POST /v1/sources/probe and pass
+// the probe response through as-is (verdict, draft, draftValid, trace, ...).
+// Unlike `endpoint` above, probe failures are NOT reduced to a bare
+// "Collector request failed": actionable collector statuses (400/403/429) pass
+// through with the collector's message, and an unreachable/failing collector
+// becomes a 502 that says so plainly. The probe never saves anything.
+function probeProxy(operation, schema, idSchema, successStatus, upstreamMessage) {
+  return async (req, res, next) => {
+    try {
+      if (idSchema && idSchema.validate(req.params.id).error) throw BadRequest('Invalid collector identifier.');
+      const { value, error } = schema ? schema.validate(req.body, { convert: false }) : { value: undefined };
+      if (error) throw BadRequest('Invalid collector settings. Check the required fields.');
+      const result = await operation(createCollectionClient(), value, req.params.id);
+      res.status(successStatus).json(result);
+    } catch (err) {
+      if (err instanceof CollectionApiError && [400, 403, 429].includes(err.status))
+        return res.status(err.status).json({ error: { code: err.code ?? `HTTP_${err.status}`, message: err.message } });
+      if (err instanceof CollectionApiError)
+        return next(new AppError(502, upstreamMessage, undefined, err.code));
+      if (err instanceof AppError) return next(err);
+      return next(new AppError(502, 'Collector service unavailable. Check the collector is running and retry.'));
+    }
+  };
+}
+router.post('/sources/probe', probeProxy(
+  (api, value) => api.probeSource(value), probeSchema, null, 200,
+  'The collector failed while running the probe. Check the collector is running and retry.',
+));
+// First collection for a newly saved (provisional) source: POST /v1/collections
+// with that source's slug. The run id lets the admin page poll for the result.
+router.post('/collections', probeProxy(
+  (api, value) => api.startRun(value), collectionsSchema, null, 202,
+  'The collector failed while starting the collection run. Check the collector is running and retry.',
+));
+router.get('/runs/:id', probeProxy(
+  (api, _value, id) => api.getRun(id), null, runId, 200,
+  'The collector failed while reading the collection run. Check the collector is running and retry.',
+));
 router.post('/sources', endpoint((api, value) => api.createSource(value), sourceCreate));
 router.get('/sources/:id', endpoint((api, _value, id) => api.getSource(id), null, sourceCode));
 router.patch('/sources/:id', endpoint((api, value, id) => api.updateSource(id, value), sourcePatch, sourceCode));

@@ -14,7 +14,8 @@ import { parseJsonMap } from './jsonMap.js';
  * `api`/`wpRest` stay on the WordPress REST parser. `json` maps to the
  * declarative {@link parseJsonMap}, which needs a `source.map` config; the old
  * `json` -> WP-REST alias was a latent bug for generic JSON APIs and no source
- * used it (verified by grep), so repointing it is safe.
+ * used it (verified by grep), so repointing it is safe. Brave/NewsCatcher search
+ * results use this same `json` map — there is no separate search parser.
  */
 export const parsers = {
   rss: (body) => parseRss(body),

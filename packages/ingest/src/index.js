@@ -14,7 +14,7 @@
  *   const { results } = await analyseItem(item, { analysers, llm });
  */
 
-export { fetchText, assertFetchable, isBlockedAddress, FetchError } from './fetch/index.js';
+export { fetchText, assertFetchable, isBlockedAddress, FetchError, isBraveSearchEndpoint } from './fetch/index.js';
 export { parsers, parseRss, parseWpRest } from './parse/index.js';
 export { stripHtml, decodeXmlEntities, parseDate, contentHash } from './parse/item.js';
 export {
