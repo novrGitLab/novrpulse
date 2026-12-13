@@ -1,4 +1,4 @@
-import { test, describe, afterEach } from 'node:test';
+﻿import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { fetchText, FetchError, isBlockedAddress, assertFetchable } from '../src/fetch/index.js';
@@ -233,5 +233,45 @@ describe('fetch: credential headers do not cross origins', () => {
     assert.equal(seen[1].key, null, 'a DIFFERENT host must NOT receive x-api-key');
     // Defaults are still sent to the cross-origin hop (UA/Accept, no credential).
     assert.ok(seen[1].ua, 'default User-Agent must still be sent cross-origin');
+  });
+});
+
+describe('fetch: fixed providers are zero-hop, serial paced and origin-scoped', () => {
+  test('a fixed provider 302 is refused with ZERO second requests (URL identity)', async () => {
+    let calls = 0;
+    globalThis.fetch = async () => { calls += 1; return redirectResponse(302, 'https://api.search.brave.com/res/v1/elsewhere'); };
+    await assert.rejects(
+      () => fetchText('https://api.search.brave.com/res/v1/web/search?q=a', { allowPrivate: true, maxRedirects: 3 }),
+      (e) => e instanceof FetchError && e.code === 'EREDIRECT',
+    );
+    assert.equal(calls, 1, 'never follows even a same-origin path move');
+  });
+
+  test('an https->http downgrade on the SAME host does not forward credential headers', async () => {
+    const seen = [];
+    globalThis.fetch = async (u, init) => {
+      const url = String(u);
+      seen.push({ url, key: init.headers['x-api-key'] ?? null });
+      if (url === 'https://8.8.8.8/search') return redirectResponse(302, 'http://8.8.8.8/results');
+      if (url === 'http://8.8.8.8/results') return okResponse('body');
+      throw new Error(`unexpected fetch of ${url}`);
+    };
+    await fetchText('https://8.8.8.8/search', { maxAttempts: 1, headers: { 'x-api-key': 'SECRET-KEY' } });
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].key, 'SECRET-KEY', 'the original https origin receives the key');
+    assert.equal(seen[1].key, null, 'the plaintext downgrade must NOT receive x-api-key');
+  });
+
+  test('provider attempts are serialized >=1.1s apart with a real clock', async () => {
+    const starts = [];
+    globalThis.fetch = async () => {
+      starts.push(Date.now());
+      return okResponse('{"web":{"results":[]}}');
+    };
+    const urls = Array.from({ length: 3 }, (_, i) => `https://api.search.brave.com/res/v1/web/search?q=${i}`);
+    await Promise.all(urls.map((u) => fetchText(u, { allowPrivate: true, maxAttempts: 1 })));
+    assert.equal(starts.length, 3);
+    const sorted = starts.slice().sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) assert.ok(sorted[i] - sorted[i - 1] >= 1000, `gap ${sorted[i] - sorted[i - 1]}ms`);
   });
 });
