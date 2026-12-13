@@ -62,6 +62,38 @@ function retryAfterMs(headers) {
 }
 
 /**
+ * The fixed Brave Web Search endpoint — the ONE endpoint whose credential is
+ * the collector's own environment key rather than a caller-supplied provider
+ * credential. The query lives in `request.query`, never in the URL. Matching is
+ * exact: HTTPS only, hostname `api.search.brave.com`, the default port (an
+ * explicit `:443` is normalised away by the URL API), path
+ * `/res/v1/web/search`, no userinfo and no fragment. A query string is ALLOWED —
+ * the actual dispatch carries the composed search query.
+ *
+ * This predicate is exported so the server (source validation and the source
+ * repair path) reuses the SAME definition as the transport: there is exactly one
+ * place that decides "this is the Brave endpoint".
+ *
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isBraveSearchEndpoint(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === 'https:' &&
+    u.hostname === 'api.search.brave.com' &&
+    u.port === '' &&
+    !u.username &&
+    !u.password &&
+    !u.hash &&
+    u.pathname === '/res/v1/web/search';
+}
+
+/**
  * True for the fixed search-provider API endpoints. Provider calls are serial
  * paced, never follow a redirect, and never retry at the transport layer
  * (`maxAttempts` defaults to 1 for them) so every attempt pays the gate.
@@ -69,10 +101,60 @@ function retryAfterMs(headers) {
 function isPacedProvider(url) {
   try {
     const u = new URL(url);
-    return u.origin === 'https://api.search.brave.com' || u.origin === 'https://api.newscatcherapi.com';
+    return isBraveSearchEndpoint(u.toString()) || u.origin === 'https://api.newscatcherapi.com';
   } catch {
     return false;
   }
+}
+
+// ── Collector-owned Brave credential ─────────────────────────────────────────
+//
+// The Brave key is the COLLECTOR's environment secret, never an app provider
+// credential. It is read at the response moment from EXACTLY one variable, and
+// the caller can never supply it: a caller `X-Subscription-Token` (any case) is
+// always removed and exactly one header is injected from the environment.
+
+/** The ONE environment variable a Brave request may read. */
+export const BRAVE_SEARCH_KEY_ENV = 'BRAVE_SEARCH_API_KEY';
+/** The header Brave authenticates with. */
+export const BRAVE_SEARCH_KEY_HEADER = 'X-Subscription-Token';
+// Printable non-space ASCII, 1–4096 chars: the same wire-safe shape the provider
+// credential validator accepts, so a malformed env value fails closed here too.
+const BRAVE_SEARCH_KEY_PATTERN = /^[\x21-\x7e]{1,4096}$/;
+
+/**
+ * Read the collector-owned Brave key from the environment. Returns the key, or
+ * `null` when it is ABSENT, BLANK or MALFORMED. The value is never logged or
+ * echoed: callers report only this static, redacted failure.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string|null}
+ */
+export function readBraveSearchKey(env = process.env) {
+  const value = env?.[BRAVE_SEARCH_KEY_ENV];
+  if (typeof value !== 'string' || !BRAVE_SEARCH_KEY_PATTERN.test(value)) return null;
+  return value;
+}
+
+/** The static, redacted failure for a missing/malformed collector Brave key. */
+export const BRAVE_SEARCH_KEY_UNAVAILABLE = `Brave search credential is unavailable: set ${BRAVE_SEARCH_KEY_ENV} in the collector environment`;
+
+/**
+ * Strip any caller-supplied `X-Subscription-Token` (case-insensitively) and
+ * inject the collector env key. Pure: uses only `process.env[BRAVE_SEARCH_KEY_ENV]`.
+ *
+ * @param {Record<string, string>} headers
+ * @param {string} key
+ * @returns {Record<string, string>}
+ */
+function withBraveKey(headers, key) {
+  const out = {};
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (name.toLowerCase() === BRAVE_SEARCH_KEY_HEADER.toLowerCase()) continue;
+    out[name] = value;
+  }
+  out[BRAVE_SEARCH_KEY_HEADER] = key;
+  return out;
 }
 
 /** Current tick; `Date.now` is read at call time so a test clock is honoured. */
@@ -263,6 +345,19 @@ export async function fetchText(url, opts = {}) {
   const paced = isPacedProvider(url);
   const noFollow = paced || rejectRedirects || maxRedirects <= 0;
   const attempts = paced ? 1 : maxAttempts;
+  // The Brave key is resolved ONCE from the environment for THIS request and is
+  // read again only at the actual dispatch. For the fixed Brave endpoint the key
+  // must be present, so a missing/blank/malformed variable fails closed with a
+  // static redacted error BEFORE the SSRF/DNS guard and before any network. The
+  // key is never sent to any other endpoint, and a redirect to Brave from another
+  // origin is never followed (fixed endpoints never hop) so the key can never be
+  // injected into a generic redirect that lands on Brave.
+  const brave = isBraveSearchEndpoint(url);
+  let braveKey = null;
+  if (brave) {
+    braveKey = readBraveSearchKey();
+    if (!braveKey) throw new FetchError(BRAVE_SEARCH_KEY_UNAVAILABLE, 503, 'EBRAVEKEY');
+  }
   let lastErr;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     // ONE gate slot covers the WHOLE attempt from the actual dispatch through
@@ -281,12 +376,16 @@ export async function fetchText(url, opts = {}) {
       // would let a public host 302 us to an internal address (e.g. cloud
       // metadata) that the one-time pre-flight check never saw.
       //
-      // The custom `headers` (which may carry a credential such as `x-api-key`)
-      // are forwarded ONLY while the hop's full ORIGIN equals the ORIGINAL
-      // request's origin (scheme+host+port — a hostname match alone would
+      // Custom headers are forwarded ONLY while the hop's full ORIGIN equals the
+      // ORIGINAL request's origin (scheme+host+port — a hostname match alone would
       // forward the key across an https→http downgrade). A cross-origin
       // redirect receives the defaults only, so a 3xx cannot exfiltrate it.
+      //
+      // The Brave key is NEVER taken from the caller: any caller-supplied
+      // `X-Subscription-Token` (any case) is stripped and exactly one header is
+      // injected from the environment at the ACTUAL dispatch.
       const origin = new URL(url).origin;
+      const hopHeaders = brave ? withBraveKey(headers, braveKey) : headers;
       let current = url;
       let res;
       for (let hop = 0; ; hop += 1) {
@@ -310,7 +409,7 @@ export async function fetchText(url, opts = {}) {
             'User-Agent': userAgent,
             Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, */*',
             'Accept-Language': 'en',
-            ...(sameOrigin ? headers : {}),
+            ...(sameOrigin ? hopHeaders : {}),
           },
         });
 

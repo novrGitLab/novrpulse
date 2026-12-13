@@ -51,10 +51,42 @@ import { parsers } from './parse/index.js';
  * `request.query.q`, never in the URL) and the same JSON map. The four
  * NewsCatcher entries keep the pre-existing `results`/`published_at` map.
  * Both are `noFullText` (snippets only; result pages are never fetched).
+ *
+ * Credentials: a Brave request is authenticated by the COLLECTOR's own
+ * `BRAVE_SEARCH_API_KEY` environment secret, injected by the transport at the
+ * actual dispatch. Brave entries therefore carry NO header template and are
+ * never attached to an app provider credential — the registry stays free of
+ * any encrypted key duplication. NewsCatcher keeps its env header template.
  */
 const SEARCH_BRAVE_ENDPOINT = 'https://api.search.brave.com/res/v1/web/search';
-const SEARCH_BRAVE_HEADER = 'X-Subscription-Token';
-const SEARCH_BRAVE_KEY_ENV = 'BRAVE_SEARCH_API_KEY';
+
+/**
+ * The exact fixed Brave Web Search endpoint, exported so the SERVER can reject a
+ * caller-attached provider credential for it using the SAME definition the
+ * transport uses to decide "this request is Brave" (see
+ * `isBraveSearchEndpoint` in `./fetch/index.js`). Matching is HTTPS-only,
+ * hostname `api.search.brave.com`, the default port, path `/res/v1/web/search`,
+ * no userinfo and no fragment.
+ *
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isManagedBraveEndpoint(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  return u.protocol === 'https:' &&
+    u.hostname === 'api.search.brave.com' &&
+    u.port === '' &&
+    !u.username &&
+    !u.password &&
+    !u.hash &&
+    u.pathname === '/res/v1/web/search';
+}
+
 const SEARCH_NEWSCATCHER_BASE = 'https://api.newscatcherapi.com/news-api/search';
 const SEARCH_NEWSCATCHER_KEY_ENV = 'NEWSCATCHER_API_KEY';
 
@@ -146,7 +178,6 @@ function braveEntry(query) {
       method: 'GET',
       query: { q: query, freshness: 'pd', count: 20, country: 'ALL', search_lang: 'en', safesearch: 'moderate' },
     },
-    headers: { [SEARCH_BRAVE_HEADER]: `{env:${SEARCH_BRAVE_KEY_ENV}}` },
     map: braveMap(),
     licence: 'unknown',
     paywall: false,
@@ -154,7 +185,7 @@ function braveEntry(query) {
     enabled: true,
     status: 'verified',
     noFullText: true,
-    note: 'Brave Web Search discovery via the standard JSON path. `page_age` is a page-published OR page-modified date, not necessarily the original publication time. Snippets only; result pages are never fetched. Key in BRAVE_SEARCH_API_KEY env, never in the registry.',
+    note: 'Brave Web Search discovery via the standard JSON path. `page_age` is a page-published OR page-modified date, not necessarily the original publication time. Snippets only; result pages are never fetched. Authenticated by the collector server-side BRAVE_SEARCH_API_KEY environment secret; no provider credential is attached.',
   };
 }
 
@@ -997,4 +1028,4 @@ export const REGISTRY_COUNTS = Object.freeze({ total: 57, enabled: 34 });
 export const MIRRORED_FILES = Object.freeze([
   'src/sources.js',
 ]);
-export default { SOURCES, allSources, getSource, sourcesByTier, enabledCollectorSources, registryStats, REGISTRY_COUNTS, MIRRORED_FILES };
+export default { SOURCES, allSources, getSource, sourcesByTier, enabledCollectorSources, registryStats, REGISTRY_COUNTS, MIRRORED_FILES, isManagedBraveEndpoint };
