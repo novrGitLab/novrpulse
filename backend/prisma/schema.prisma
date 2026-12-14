@@ -87,6 +87,8 @@ model NpRawDocument {
   httpStatus   Int?
   fetchError   String?
   body         String?
+  publisherName String?
+  contentStatus String?
 
   eventSources NpEventSource[]
 

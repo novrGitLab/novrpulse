@@ -218,6 +218,7 @@ export function createLlm(config) {
       // `response_format` is sent only when the model is known to honour it; a
       // reasoning model that ignores it is opted out via `jsonMode: false`.
       if (jsonMode) payload.response_format = { type: 'json_object' };
+      if (config.disableThinking) payload.chat_template_kwargs = { enable_thinking: false };
       res = await client.chat.completions.create(payload, signal ? { signal } : undefined);
     } catch (err) {
       throw new LlmError(`LLM request failed: ${err.message}`, { status: err.status ?? err.response?.status });
