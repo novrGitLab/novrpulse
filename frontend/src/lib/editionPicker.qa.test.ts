@@ -164,7 +164,7 @@ function harness() {
   }
   function text(node = tree): string {
     if (Array.isArray(node)) return node.map(child => text(child)).join('');
-    return React.isValidElement(node) ? text((node as any).props.children) : node == null || typeof node === 'boolean' ? '' : String(node);
+    return React.isValidElement(node) ? text((node as any).props.children) : (node === null || node === undefined) || typeof node === 'boolean' ? '' : String(node);
   }
   function section08() { return nodes().find(n => n.type === 'section' && text(n).includes('08 CyberIntel')); }
   function picker() {
