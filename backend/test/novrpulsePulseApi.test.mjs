@@ -169,6 +169,7 @@ function makeStore(seed) {
           rawDocument: {
             source: { name: s.rawDocument?.source?.name ?? null },
             body: s.rawDocument?.body ?? null,
+            publisherName: s.rawDocument?.publisherName ?? null,
           },
         })),
         publishItems: shapePublishItems(r.publishItems),
@@ -341,14 +342,14 @@ describe('pulse API: list events', () => {
     assert.equal(store.calls.findMany[0].skip, 0);
   });
 
-  test('sourceName comes from the first source chain', async () => {
+  test('sourceName prefers the article publisher over the discovery source', async () => {
     const store = makeStore([
-      event({ id: 'a', sources: [{ rawDocument: { source: { name: 'Regulator Watch' } } }] }),
+      event({ id: 'a', sources: [{ rawDocument: { publisherName: 'BBC', source: { name: 'Brave — Nigeria breaches' } } }] }),
       event({ id: 'b', sources: [] }),
     ]);
     const { payload } = await withPrisma(store, () => callController(listPulseEvents, { query: {} }));
     const byId = Object.fromEntries(payload.items.map((i) => [i.id, i]));
-    assert.equal(byId.a.sourceName, 'Regulator Watch');
+    assert.equal(byId.a.sourceName, 'BBC');
     assert.equal(byId.b.sourceName, null);
   });
 });
@@ -1096,9 +1097,11 @@ describe('pulse API: excerpt fallback', () => {
     assert.ok(!('body' in first), 'body key must never be on the card');
     assert.ok(!JSON.stringify(first).includes(long), 'the full body must not be serialized');
     assert.ok(first.excerpt.length < long.length);
-    // The query only ever selects the raw document body (never the whole row).
+    // The query selects only fields needed for the excerpt and attribution.
     assert.deepEqual(store.calls.findMany[0].select.sources.select.rawDocument.select, {
       body: true,
+      publisherName: true,
+      contentStatus: true,
       source: { select: { name: true } },
     });
   });

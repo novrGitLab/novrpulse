@@ -181,7 +181,6 @@ export const config = {
       bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
       // Classification has its own fast model; edition suggestions still use bulk.
       classifyModel: process.env.NP_CLASSIFY_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
-
       // Frontier tier: summaries, and F8 CyberIntel analysis. Same model;
       // basic JSON smoke-verified 2026-12-14, not the full pipeline proven.
       frontierModel: process.env.NP_FRONTIER_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
