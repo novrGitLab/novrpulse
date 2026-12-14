@@ -1,10 +1,34 @@
-import { test, describe, after } from 'node:test';
+import { test, describe, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { snapshotEnv } from './fixtures/qa-synthetic-env.cjs';
+import dotenv from 'dotenv';
 
-import { prisma } from '../src/utils/prisma.js';
-import { classifyEvents } from '../src/services/novrpulse/classify.js';
-import { summarizeClassification, notConfiguredSummary, failedClassificationSummary } from '../src/services/novrpulse/classificationSummary.js';
+// Config snapshots process.env at import time. Do not depend on a QA preload
+// (or read a developer's .env) when node --test discovers this file.
+const synthetic = {
+  NODE_ENV: 'test',
+  DATABASE_URL: 'file:./qa-noop.db',
+  JWT_SECRET: 'qa-only-' + 'a1b2c3d4'.repeat(8),
+  NP_LLM_API_KEY: 'test-double-only',
+  NP_LLM_BASE_URL: 'http://127.0.0.1:9/v1',
+  LOG_LEVEL: 'silent',
+};
+const savedEnv = new Map(Object.keys(synthetic).map((key) => [key, process.env[key]]));
+after(() => {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+Object.assign(process.env, synthetic);
+const dotenvConfig = mock.method(dotenv, 'config', () => ({ parsed: {} }));
+let prisma, classifyEvents, summarizeClassification, notConfiguredSummary, failedClassificationSummary;
+try {
+  ({ prisma } = await import('../src/utils/prisma.js'));
+  ({ classifyEvents } = await import('../src/services/novrpulse/classify.js'));
+  ({ summarizeClassification, notConfiguredSummary, failedClassificationSummary } = await import('../src/services/novrpulse/classificationSummary.js'));
+} finally {
+  dotenvConfig.mock.restore();
+}
 
 // QA - REAL classifier -> summary, end to end.
 //
@@ -13,9 +37,6 @@ import { summarizeClassification, notConfiguredSummary, failedClassificationSumm
 // DISTINCT-STORY coverage (resolvedIds/unresolvedIds), not a fake happy object.
 // A duplicate model index must NOT inflate classified; a failed batch must not
 // hide as 'completed'. Raw provider error text must never reach the summary.
-
-const env = snapshotEnv();
-after(() => env.restore());
 
 function makeStore(seed = []) {
   const rows = seed.map((r) => ({ restoredAt: null, isCybersecurity: null, isThreatIntel: null, cyberRegion: null, ...r }));
@@ -57,7 +78,6 @@ async function withPrisma(store, fn) {
 }
 after(() => { for (const k of DELEGATES) delete prisma[k]; });
 
-function setKey(on) { env.set('NP_LLM_API_KEY', on ? 'test-key' : ''); }
 function evt(id) { return { id, title: 'T ' + id }; }
 // A complete, valid single-story verdict.
 const ok = { index: 1, isCybersecurity: true, cyberRegion: 'NG', isThreatIntel: false, cybersecurityReason: 'ransomware on a bank', confidence: 0.9 };
@@ -68,7 +88,6 @@ function storyCount(prompt) { return (prompt.match(/^#\d+/gm) ?? []).length; }
 
 async function runClassify(events, llmFn, opts = {}) {
   const store = makeStore(events);
-  setKey(true);
   const llm = fakeLlm(llmFn);
   const result = await withPrisma(store, () => classifyEvents({ llm, ...opts }));
   return { result, store };
@@ -77,7 +96,6 @@ async function runClassify(events, llmFn, opts = {}) {
 describe('QA real classifier -> summary (distinct-story coverage)', () => {
   test('EMPTY: no unclassified events -> completed, all zeros, no writes', async () => {
     const store = makeStore([]);
-    setKey(true);
     const result = await withPrisma(store, () => classifyEvents({ llm: fakeLlm(() => ({ classifications: [] })) }));
     const s = summarizeClassification(result);
     assert.deepEqual(s, { status: 'completed', candidates: 0, classified: 0, skippedEntries: 0, failedStories: 0 });
