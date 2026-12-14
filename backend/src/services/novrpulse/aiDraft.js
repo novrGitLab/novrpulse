@@ -671,13 +671,18 @@ export function buildRecommendPrompt(candidates) {
 
 /**
  * The recent events eligible for recommendation: published in the last window,
- * capped, and EXCLUDING only events with a publish item drafted in the last 24h
+ * capped, and EXCLUDING events with a publish item drafted in the last 24h
  * (an event already "in play" for this edition needs no new pick).
  *
  * OWNER REQUIREMENT #7: intelligence events are REUSABLE across days. A draft
  * from yesterday (or earlier) must NOT block reuse, so the exclusion is scoped
  * to the last 24 hours (Lagos day ≈ UTC+1; `createdAt >= now - 24h`), NOT to the
  * mere existence of a live item.
+ *
+ * Deterministic order: "in play" events are excluded in SQL (`publishItems.none`)
+ * before the `take` cap, so the 200 cap selects the latest 200 ELIGIBLE events;
+ * the order (publishedAt desc, then createdAt desc, then id desc) is total, so
+ * "latest 200" is stable across runs.
  *
  * NEWSROOM-FIRST (owner decision): when `restrictToEventIds` is a NON-EMPTY
  * array, the candidate pool is those ids INTERSECTED with the normal eligibility
@@ -704,6 +709,19 @@ export async function recommendCandidates({ now = new Date(), restrictToEventIds
  * The shared candidate query. `restrictToEventIds` (when non-empty) narrows the
  * pool to `id: { in: [...] }`; every other eligibility rule is unchanged.
  *
+ * The 24h "in play" exclusion is a Prisma relation filter (`publishItems.none`)
+ * applied in the WHERE clause, BEFORE the `take` cap, so the cap limits
+ * ELIGIBLE events rather than pre-filter rows. Eligibility is unchanged:
+ * `isCybersecurity: true`, the `publishedAt` window, and (when supplied) the
+ * `id: { in: … }` restriction are all still AND-ed into the same query.
+ *
+ * Deterministic order: newest published first, then newest created, then id —
+ * so the `take` cap (latest 200) and any pagination are stable across runs.
+ *
+ * The nested `publishItems` relation is NOT selected: the `none` filter already
+ * removed every in-play event in the database, so a per-row item read would only
+ * add a join for data the mapping ignores.
+ *
  * @param {{now:Date, restrictToEventIds?:string[]}} opts
  * @returns {Promise<Array<{id:string, title:string, summary:string, sourceName:string|null, cyberRegion:(string|null)}>>}
  */
@@ -711,6 +729,15 @@ async function queryCandidates({ now, restrictToEventIds }) {
   const since = new Date(now.getTime() - RECOMMEND_WINDOW_HOURS * 3_600_000);
   // Only drafts created in the last 24h are "in play" for the current edition.
   const inPlayCutoff = new Date(now.getTime() - 24 * 3_600_000);
+  // The "in play" test — a live draft (not withdrawn/published/rejected)
+  // created inside the cutoff. It is used as the relation filter in the WHERE
+  // clause below, so the exclusion runs in the database BEFORE the `take` cap.
+  const inPlayItem = {
+    withdrawnAt: null,
+    publishedAt: null,
+    rejectedAt: null,
+    createdAt: { gte: inPlayCutoff },
+  };
   const events = await prisma.npEvent.findMany({
     where: {
       publishedAt: { gte: since },
@@ -723,22 +750,18 @@ async function queryCandidates({ now, restrictToEventIds }) {
       ...(Array.isArray(restrictToEventIds) && restrictToEventIds.length > 0
         ? { id: { in: restrictToEventIds } }
         : {}),
+      // 24h "in play" exclusion, in SQL before the cap: exclude an event that
+      // has ANY live publish item created within the cutoff. An older live item
+      // does not block reuse (owner requirement #7).
+      publishItems: { none: inPlayItem },
     },
-    orderBy: { publishedAt: 'desc' },
+    orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
     take: RECOMMEND_MAX_EVENTS,
     select: {
       id: true,
       title: true,
       summary: true,
       cyberRegion: true,
-      publishItems: {
-        where: {
-          withdrawnAt: null, publishedAt: null, rejectedAt: null,
-          createdAt: { gte: inPlayCutoff },
-        },
-        select: { id: true },
-        take: 1,
-      },
       sources: {
         orderBy: { extractedAt: 'asc' },
         take: 1,
@@ -747,15 +770,13 @@ async function queryCandidates({ now, restrictToEventIds }) {
     },
   });
 
-  return events
-    .filter((e) => (e.publishItems ?? []).length === 0)
-    .map((e) => ({
-      id: e.id,
-      title: e.title,
-      summary: String(e.summary ?? '').slice(0, RECOMMEND_SUMMARY_CHARS),
-      sourceName: e.sources?.[0]?.rawDocument?.source?.name ?? null,
-      cyberRegion: e.cyberRegion ?? null,
-    }));
+  return events.map((e) => ({
+    id: e.id,
+    title: e.title,
+    summary: String(e.summary ?? '').slice(0, RECOMMEND_SUMMARY_CHARS),
+    sourceName: e.sources?.[0]?.rawDocument?.source?.name ?? null,
+    cyberRegion: e.cyberRegion ?? null,
+  }));
 }
 
 /**

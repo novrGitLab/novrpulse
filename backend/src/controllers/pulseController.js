@@ -7,6 +7,11 @@ import { deriveStatus } from './publishController.js';
 import { runCollection } from '../services/novrpulse/ingest.js';
 import { purgeStaleNews } from '../services/novrpulse/retention.js';
 import { classifyEvents, isConfigured as isClassifyConfigured } from '../services/novrpulse/classify.js';
+import {
+  summarizeClassification,
+  notConfiguredSummary,
+  failedClassificationSummary,
+} from '../services/novrpulse/classificationSummary.js';
 import { timingSafeEqualString } from '../utils/timingSafe.js';
 import { config } from '../config/env.js';
 import logger from '../utils/logger.js';
@@ -363,7 +368,9 @@ function sourceNameOf(event) {
 
 /**
  * GET /api/pulse/events — paginated, filterable event cards.
- * Order: publishedAt desc (nulls last), then createdAt desc.
+ * Order: publishedAt desc (nulls last), then createdAt desc, then id desc — a
+ * total order, so page boundaries are deterministic for any `since` filter (the
+ * wizard walks every page and treats the result as one "latest" list).
  *
  * Filters are independent and compose with AND: `function`, `region`,
  * `reviewStatus`, `q`, `since`, `language` may be combined freely (e.g. Pillar +
@@ -450,7 +457,7 @@ export async function listPulseEvents(req, res) {
   const [rows, total] = await Promise.all([
     prisma.npEvent.findMany({
       where,
-      orderBy: [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
+      orderBy: [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * pageSize,
       take: pageSize,
       select: {
@@ -588,6 +595,43 @@ export async function attachOptionalUser(req) {
 }
 
 /**
+ * Run the best-effort classification pass after a collection and return the
+ * ADDITIVE, sanitized classification summary
+ *   `{ classification: { status:'completed'|'partial'|'failed'|'not_configured',
+ *      candidates, classified, skippedEntries, failedStories }, classified }`
+ * (see `services/novrpulse/classificationSummary.js`). `classified` is the
+ * unchanged legacy count.
+ *
+ * Never throws: a provider/repository failure is logged server-side and reported
+ * as a safe `failed` summary carrying no raw message, with
+ * `classified: undefined` (the runner never returned a count).
+ * `req._classifyEvents` is an injectable seam for tests ONLY, mirroring
+ * `req._runCollection`. Callers must check `isClassifyConfigured()` first.
+ *
+ * @param {object} req
+ * @returns {Promise<{classification:object, classified:(number|undefined)}|null>} null when no provider is configured
+ */
+export async function collectClassificationSummary(req) {
+  if (!isClassifyConfigured()) return null;
+  const classifyRunner = req._classifyEvents ?? classifyEvents;
+  let result;
+  try {
+    result = await classifyRunner();
+  } catch (err) {
+    logger.warn({ message: err?.message }, 'post-collection classification failed (collection unaffected)');
+    return { classification: failedClassificationSummary(), classified: undefined };
+  }
+  // LEGACY `classified` PRESERVED EXACTLY: classifyEvents reports a NUMBER
+  // (including a legitimate 0 for an all-failed or empty pass) — that number is
+  // surfaced whenever the runner RETURNED one. It is omitted only when there is
+  // nothing to report (no provider, or the runner threw).
+  const classified = typeof result?.classified === 'number' && Number.isFinite(result.classified)
+    ? result.classified
+    : undefined;
+  return { classification: summarizeClassification(result), classified };
+}
+
+/**
  * POST /api/pulse/collect/run — trigger one NovrPulse collection run.
  *
  * Auth (fail-closed, exactly two accepted callers):
@@ -626,19 +670,25 @@ export async function runPulseCollection(req, res) {
   // accurate flags without a second schedule. A classification failure MUST NOT
   // fail the collection response — it is caught and logged, and the run's summary
   // is returned unchanged (the events are stored; classification retries next
-  // run). Skipped silently when no provider is configured.
-  let classified;
-  if (isClassifyConfigured()) {
-    const classifyRunner = req._classifyEvents ?? classifyEvents;
-    try {
-      const result = await classifyRunner();
-      classified = result.classified;
-    } catch (err) {
-      logger.warn({ message: err.message }, 'post-collection classification failed (collection unaffected)');
-    }
-  }
+  // run). Skipped when no provider is configured.
+  //
+  // ADAPTIVE RESPONSE (additive): the run also carries a sanitized
+  // `classification` summary — `{ status, candidates, classified,
+  // skippedEntries, failedStories }`, status one of 'completed' | 'partial' |
+  // 'failed' | 'not_configured' — so the UI can explain a thin pass. The legacy
+  // top-level `classified` count keeps its exact previous meaning: it is
+  // surfaced whenever the classifier RETURNED a number (including a legitimate
+  // 0 for an all-failed/empty pass) and omitted only when there is nothing to
+  // report — no provider configured, or the classifier call threw.
+  const outcome = await collectClassificationSummary(req);
+  const classification = outcome?.classification ?? notConfiguredSummary();
+  const classified = outcome?.classified;
 
-  return res.json(classified === undefined ? summary : { ...summary, classified });
+  return res.json({
+    ...summary,
+    ...(classified === undefined ? {} : { classified }),
+    classification,
+  });
 }
 
 /**

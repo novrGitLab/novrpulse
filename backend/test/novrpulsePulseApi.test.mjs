@@ -328,10 +328,12 @@ describe('pulse API: list events', () => {
     assert.equal(first.publishItemId, null);
     assert.equal(first.publishStatus, null);
 
-    // Ordering was pushed to Prisma (no in-memory sort).
+    // Ordering was pushed to Prisma (no in-memory sort), with a UNIQUE id
+    // tiebreak so the newest-first page order is deterministic across pages.
     assert.deepEqual(store.calls.findMany[0].orderBy, [
       { publishedAt: { sort: 'desc', nulls: 'last' } },
       { createdAt: 'desc' },
+      { id: 'desc' },
     ]);
 
     // Pagination is applied to the query.

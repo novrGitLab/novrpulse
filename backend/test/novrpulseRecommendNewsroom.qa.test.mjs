@@ -34,8 +34,31 @@ function makeStore(seed = {}) {
   let itemSeq = 0;
   let ajSeq = 0;
 
+  // Does one publish item satisfy a Prisma publish-item `where`? Null constraints
+  // match a missing column (undefined ~ NULL) and `createdAt:{gte}` is the 24h
+  // "in play" cutoff.
+  function matchesPublishItem(p, where = {}) {
+    return Object.entries(where).every(([k, v]) => {
+      if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
+        if ('gte' in v) return p[k] instanceof Date && p[k].getTime() >= new Date(v.gte).getTime();
+        if ('in' in v) return v.in.includes(p[k]);
+        if ('not' in v) return p[k] !== v.not;
+      }
+      if (v === null) return p[k] === null || p[k] === undefined;
+      return p[k] === v;
+    });
+  }
+
+  // `eq` evaluates a Prisma-style WHERE, including the relation filter the
+  // recommender pushes into SQL (`publishItems: { none | some: {...} }`), so the
+  // 24h in-play exclusion is modelled faithfully.
   function eq(row, where = {}) {
     return Object.entries(where).every(([k, v]) => {
+      if (k === 'publishItems' && v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) {
+        const items = row.publishItems ?? [];
+        if ('none' in v) return !items.some((p) => matchesPublishItem(p, v.none));
+        if ('some' in v) return items.some((p) => matchesPublishItem(p, v.some));
+      }
       if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
         if ('not' in v) return row[k] !== v.not;
         if ('in' in v) return v.in.includes(row[k]);
@@ -51,8 +74,23 @@ function makeStore(seed = {}) {
     },
     async findMany({ where = {}, orderBy, take } = {}) {
       let rows = events.filter((e) => eq(e, where));
-      if (orderBy?.publishedAt === 'desc') {
-        rows = [...rows].sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
+      // Honour BOTH the legacy single-key and the new array form
+      // [{publishedAt:'desc'},{createdAt:'desc'},{id:'desc'}]. Sorting only; the
+      // assertions are unchanged - this just models Prisma's deterministic order.
+      if (orderBy) {
+        const clauses = Array.isArray(orderBy) ? orderBy : [orderBy];
+        const cmp = (a, b) => {
+          for (const clause of clauses) {
+            const [key, dir] = Object.entries(clause)[0];
+            const av = key === 'publishedAt' || key === 'createdAt' ? (a[key]?.getTime?.() ?? 0) : a[key];
+            const bv = key === 'publishedAt' || key === 'createdAt' ? (b[key]?.getTime?.() ?? 0) : b[key];
+            const order = dir === 'desc' ? -1 : 1;
+            if (av < bv) return -1 * order;
+            if (av > bv) return 1 * order;
+          }
+          return 0;
+        };
+        rows = [...rows].sort(cmp);
       }
       if (typeof take === 'number') rows = rows.slice(0, take);
       return rows.map((e) => ({
@@ -475,6 +513,27 @@ describe('QA recommend — no effective restriction', () => {
     const r = await withPrisma(store, () => recommendCandidates({ now }));
     assert.equal(r.source, 'recommendation');
     assert.deepEqual(r.candidates.map((c) => c.id), ['e1']);
+  });
+
+  // REGRESSION (page-1 starvation): 200 NEWEST events are in play; the eligible
+  // event is older. If the in-play exclusion ran AFTER the take:200 cap it would
+  // crowd the eligible one out. The exclusion is a SQL relation filter BEFORE the
+  // cap, so the eligible event must survive.
+  test('REGRESSION: an eligible older event BEHIND 200 in-play candidates is surfaced', async () => {
+    const now = Date.now();
+    const inPlayAt = new Date(now - 2 * 3_600_000);
+    const wall = Array.from({ length: 200 }, (_, i) => event({
+      id: 'wall-' + i,
+      title: 'In-play wall ' + i,
+      publishedAt: new Date(now - i * 1000),
+      publishItems: [{ id: 'pi-w' + i, withdrawnAt: null, publishedAt: null, rejectedAt: null, createdAt: inPlayAt }],
+    }));
+    const eligible = event({ id: 'eligible-old', title: 'Eligible older story', publishedAt: new Date(now - 200 * 1000) });
+    const store = makeStore({ events: [...wall, eligible] });
+
+    const r = await withPrisma(store, () => recommendCandidates({ now: new Date(now) }));
+    assert.deepEqual(r.candidates.map((c) => c.id), ['eligible-old'],
+      'the eligible event must not be starved by 200 in-play rows');
   });
 });
 

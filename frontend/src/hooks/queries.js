@@ -1,5 +1,6 @@
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import api from '../lib/api';
+import { loadAllPulseEventPages, PULSE_EVENTS_PAGE_SIZE } from '../lib/editionNewsroom';
 
 // Plunk list endpoints return either a bare array or a paginated
 // { data: [...], cursor, hasMore, total } object — normalize to an array.
@@ -182,6 +183,57 @@ export function usePulseEvents(params = {}) {
         query: { page, pageSize, function: functionId, reviewStatus, q, since, region, language, cyber, isCybersecurity, isThreatIntel, isNigeriaRelated, cyberRegion },
       }),
     placeholderData: keepPreviousData,
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * Query-key segments for the UNPAGINATED newsroom load (see
+ * `usePulseEventsAll`).
+ *
+ * The key is HIERARCHICAL: `['pulse-events', 'all', { filters }]`. It shares the
+ * `'pulse-events'` root with the paginated `['pulse-events', { …params }]`
+ * consumers, so existing `invalidateQueries({ queryKey: ['pulse-events'] })`
+ * calls (review / pull / dismiss / Refresh) reach BOTH families — that works
+ * because query invalidation matches on the ARRAY PREFIX, not on a string
+ * prefix. The `'all'` segment keeps this family distinct from any paginated
+ * `['pulse-events', { … }]` entry (a string/JSON object is never `'all'`).
+ */
+export const PULSE_EVENTS_KEY_ROOT = 'pulse-events';
+export const PULSE_EVENTS_ALL_SEGMENT = 'all';
+
+/**
+ * EVERY story the given filters return, across all pages — for the edition
+ * wizard, which must recommend from the WHOLE of today's newsroom rather than
+ * the first page. Pages are fetched sequentially via the same `GET
+ * /api/pulse/events` client (see `loadAllPulseEventPages` for the strict
+ * metadata validation, pagination guards and id dedup).
+ *
+ * The query succeeds only after the last page validates: a failure on ANY page
+ * rejects it, so callers see an explicit error instead of a partial list that
+ * looks empty. It is NOT used by the paginated table/pagination consumers —
+ * those keep `usePulseEvents`. Callers gate on `isFetching === false` so a
+ * background refetch can never hand back a stale list.
+ *
+ * @param {{since?:string, isCybersecurity?:boolean, function?:number}} [params]
+ */
+export function usePulseEventsAll({ since, isCybersecurity, function: functionId } = {}) {
+  return useQuery({
+    queryKey: [PULSE_EVENTS_KEY_ROOT, PULSE_EVENTS_ALL_SEGMENT, { since, isCybersecurity, functionId }],
+    queryFn: () =>
+      loadAllPulseEventPages({
+        pageSize: PULSE_EVENTS_PAGE_SIZE,
+        fetchPage: (page) =>
+          api('/pulse/events', {
+            query: {
+              page,
+              pageSize: PULSE_EVENTS_PAGE_SIZE,
+              since,
+              isCybersecurity,
+              function: functionId,
+            },
+          }),
+      }),
     staleTime: 15_000,
   });
 }
