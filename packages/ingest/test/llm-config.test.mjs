@@ -63,6 +63,11 @@ const completeOnce = (llm, schema = { type: 'object' }) =>
   llm.complete({ tier: 'bulk', system: 's', prompt: 'p', schema });
 
 describe('llm: jsonMode capability', () => {
+  test('can disable reasoning for a fast classification model', async () => {
+    const llm = createLlm(baseConfig({ disableThinking: true }));
+    await completeOnce(llm);
+    assert.deepEqual(requests[0].chat_template_kwargs, { enable_thinking: false });
+  });
   test('sends response_format json_object by default', async () => {
     const llm = createLlm(baseConfig());
     await completeOnce(llm);

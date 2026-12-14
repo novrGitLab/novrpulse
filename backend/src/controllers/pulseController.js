@@ -212,7 +212,7 @@ const SOURCES_INCLUDE = {
   take: 1,
   select: {
     rawDocument: {
-      select: { body: true, source: { select: { name: true } } },
+      select: { body: true, publisherName: true, contentStatus: true, source: { select: { name: true } } },
     },
   },
 };
@@ -223,7 +223,7 @@ const SOURCES_INCLUDE_DETAIL = {
   select: {
     pageRef: true,
     rawDocument: {
-      select: { body: true, url: true, source: { select: { name: true, licence: true } } },
+      select: { body: true, url: true, publisherName: true, contentStatus: true, source: { select: { name: true, licence: true } } },
     },
   },
 };
@@ -363,7 +363,7 @@ function sourceNameOf(event) {
   const first = event.sources?.[0];
   if (!first) return null;
   if (first.sourceName !== undefined) return first.sourceName;
-  return first.rawDocument?.source?.name ?? null;
+  return first.rawDocument?.publisherName || first.rawDocument?.source?.name || null;
 }
 
 /**
@@ -520,7 +520,7 @@ export async function getPulseEvent(req, res) {
       sourceBody,
       sourceTruncated,
       sources: event.sources.map((s) => ({
-        sourceName: s.rawDocument?.source?.name ?? null,
+        sourceName: s.rawDocument?.publisherName || s.rawDocument?.source?.name || null,
         url: s.rawDocument?.url ?? null,
         licence: s.rawDocument?.source?.licence ?? null,
       })),

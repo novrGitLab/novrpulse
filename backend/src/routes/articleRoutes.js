@@ -59,7 +59,7 @@ router.get(
       region: region ?? row.articleRegion ?? row.cyberRegion,
       evidence: row.articleEvidence,
       sourceUrl: sourceUrl || row.sources[0]?.rawDocument.url,
-      source: sourceName || row.sources[0]?.rawDocument.source.name,
+      source: sourceName || row.sources[0]?.rawDocument.publisherName || row.sources[0]?.rawDocument.source.name,
     });
   }),
 );

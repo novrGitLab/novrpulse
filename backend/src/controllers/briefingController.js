@@ -299,7 +299,7 @@ const PREVIEW_ITEM_INCLUDE = {
           sources: {
             orderBy: { extractedAt: 'asc' },
             take: 1,
-            select: { rawDocument: { select: { source: { select: { name: true } } } } },
+            select: { rawDocument: { select: { publisherName: true, source: { select: { name: true } } } } },
           },
         },
       },

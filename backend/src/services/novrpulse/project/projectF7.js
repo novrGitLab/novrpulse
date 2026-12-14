@@ -48,7 +48,7 @@ const EVENT_SELECT = {
 /** Normalise a selected event row into the shape the renderer/gates expect. */
 export function normaliseEvent(row) {
   const sources = (row.sources ?? []).map((s) => ({
-    name: s.rawDocument?.source?.name ?? undefined,
+    name: s.rawDocument?.publisherName || s.rawDocument?.source?.name || undefined,
     url: s.rawDocument?.url ?? undefined,
     licenceStatus: s.rawDocument?.source?.licenceStatus ?? undefined,
     paywall: s.rawDocument?.source?.paywall ?? false,
