@@ -13,6 +13,8 @@ import { asyncHandler } from '../utils/asyncHandler.js';
  */
 const router = Router();
 
+router.post('/pass', asyncHandler(pulseController.startPulsePass));
+router.get('/pass/:id', asyncHandler(pulseController.getPulsePass));
 router.post('/run', asyncHandler(pulseController.runPulseCollection));
 
 export default router;

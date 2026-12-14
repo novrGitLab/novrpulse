@@ -31,7 +31,14 @@ export async function api(path, { method = 'GET', body, query, formData, signal 
   // 204 No Content
   if (res.status === 204) return null;
 
-  const data = text ? JSON.parse(text) : null;
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; }
+  catch {
+    const error = new Error(res.ok ? 'The server returned an unexpected response. Refresh and try again.' : 'The server or proxy returned HTTP '+res.status+'. If a pass was running, check its results before retrying.');
+    error.status = res.status;
+    error.code = 'NON_JSON_RESPONSE';
+    throw error;
+  }
 
   if (!res.ok) {
     const message = data?.error?.message || data?.message || `Request failed (${res.status})`;

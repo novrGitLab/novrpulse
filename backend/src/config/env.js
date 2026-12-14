@@ -240,7 +240,7 @@ export const config = {
 
       // Paging/polling knobs for pullItemsAndCreateEvents.
       pageSize: asInt('NP_COLLECTION_PAGE_SIZE', 100),
-      maxPolls: asInt('NP_COLLECTION_MAX_POLLS', 60),
+      maxPolls: asInt('NP_COLLECTION_MAX_POLLS', 180),
       pollIntervalMs: asInt('NP_COLLECTION_POLL_INTERVAL_MS', 1000),
     },
   },

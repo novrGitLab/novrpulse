@@ -1,3 +1,4 @@
+import {passStore} from '../services/novrpulse/passStore.js';
 import Joi from 'joi';
 import { sessionUser } from '../services/staffSession.js';
 import { prisma } from '../utils/prisma.js';
@@ -676,3 +677,16 @@ export async function purgePulseRetention(req, res) {
 }
 
 export { listSchema, reviewSchema, collectSchema, purgeSchema, serializeCard, excerptOf, EXCERPT_LENGTH };
+
+/** Admin/cron auth is checked before starting work or exposing pass status. */
+export async function startPulsePass(req,res){
+ await attachOptionalUser(req);if(!isPulseCollectAuthorized(req))throw Unauthorized('Unauthorized');
+ try{await collectSchema.validateAsync(req.body??{}, {convert:true,stripUnknown:true});}catch(err){if(err.isJoi)throw BadRequest(err.message);throw err;}
+ const job=passStore.start(()=>runPulseCollection(req,{json:value=>value}));
+ return res.status(202).json({id:job.id,status:job.status});
+}
+export async function getPulsePass(req,res){
+ await attachOptionalUser(req);if(!isPulseCollectAuthorized(req))throw Unauthorized('Unauthorized');
+ const job=passStore.get(req.params.id);if(!job)throw NotFound('Pass not found or server restarted. Check recent collection results before starting another pass.');
+ return res.json({id:job.id,status:job.status,result:job.result,error:job.error});
+}
