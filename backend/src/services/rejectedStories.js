@@ -11,7 +11,7 @@ const select = {
   summary: true, whatItMeans: true, body: true, eventType: true,
   sources: {
     orderBy: { extractedAt: 'asc' },
-    select: { rawDocument: { select: { source: { select: { name: true, licenceStatus: true, licence: true, paywall: true } } } } },
+    select: { rawDocument: { select: { publisherName: true, source: { select: { name: true, licenceStatus: true, licence: true, paywall: true } } } } },
   },
 };
 
@@ -37,7 +37,7 @@ export async function rejectedStories(after, search) {
   return {
     items: rows.slice(0, 20).map((row) => ({
       id: row.id, title: row.title, version: row.articleVersion,
-      source: row.sources[0]?.rawDocument.source.name ?? null,
+      source: row.sources[0]?.rawDocument.publisherName || row.sources[0]?.rawDocument.source.name || null,
       publishedAt: row.publishedAt,
       dismissed: row.reviewStatus === 'dismissed',
       decision: row.isCybersecurity === false ? row.screeningDecision || 'legacy' : null,

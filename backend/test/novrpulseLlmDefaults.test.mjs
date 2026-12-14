@@ -7,8 +7,9 @@ import dotenv from 'dotenv';
 // frozen `config` snapshot reflects only the values below. No network, provider,
 // or database is touched.
 const DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const DEFAULT_CLASSIFY_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 
-const MANAGED = ['NODE_ENV', 'DATABASE_URL', 'JWT_SECRET', 'LOG_LEVEL', 'NP_BULK_MODEL', 'NP_FRONTIER_MODEL'];
+const MANAGED = ['NODE_ENV', 'DATABASE_URL', 'JWT_SECRET', 'LOG_LEVEL', 'NP_BULK_MODEL', 'NP_FRONTIER_MODEL', 'NP_CLASSIFY_MODEL'];
 const saved = new Map(MANAGED.map((k) => [k, process.env[k]]));
 after(() => {
   for (const [key, value] of saved) {
@@ -31,13 +32,14 @@ after(() => dotenvConfig.mock.restore());
 // current process.env, proving override semantics rather than reusing a cached
 // frozen snapshot. dotenv stays mocked, so no .env is read.
 let importCounter = 0;
-async function loadConfig(bulkModel, frontierModel) {
+async function loadConfig(bulkModel, frontierModel, classifyModel) {
   setEnv('NODE_ENV', 'test');
   setEnv('DATABASE_URL', 'file:./qa-noop.db');
   setEnv('JWT_SECRET', 'qa-only-' + 'a1b2c3d4'.repeat(8));
   setEnv('LOG_LEVEL', 'silent');
   setEnv('NP_BULK_MODEL', bulkModel);
   setEnv('NP_FRONTIER_MODEL', frontierModel);
+  setEnv('NP_CLASSIFY_MODEL', classifyModel);
   const specifier = `../src/config/env.js?defaults-test=${++importCounter}`;
   const mod = await import(specifier);
   return mod.config;
@@ -48,6 +50,7 @@ describe('NovrPulse LLM config defaults', () => {
     const config = await loadConfig(undefined, undefined);
     assert.equal(config.novrpulse.llm.bulkModel, DEFAULT_MODEL);
     assert.equal(config.novrpulse.llm.frontierModel, DEFAULT_MODEL);
+    assert.equal(config.novrpulse.llm.classifyModel, DEFAULT_CLASSIFY_MODEL);
   });
 
   test('bulk and frontier env overrides are independent and win over defaults', async () => {
@@ -59,6 +62,13 @@ describe('NovrPulse LLM config defaults', () => {
   test('an override on one tier does not leak into the other', async () => {
     const config = await loadConfig('synthetic-bulk-only', undefined);
     assert.equal(config.novrpulse.llm.bulkModel, 'synthetic-bulk-only');
+    assert.equal(config.novrpulse.llm.frontierModel, DEFAULT_MODEL);
+  });
+
+  test('classification override does not change edition models', async () => {
+    const config = await loadConfig(undefined, undefined, 'synthetic-classifier');
+    assert.equal(config.novrpulse.llm.classifyModel, 'synthetic-classifier');
+    assert.equal(config.novrpulse.llm.bulkModel, DEFAULT_MODEL);
     assert.equal(config.novrpulse.llm.frontierModel, DEFAULT_MODEL);
   });
 });

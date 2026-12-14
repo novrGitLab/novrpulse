@@ -60,7 +60,7 @@ export async function fillNewsroomBriefs({
         cyberRegion: true,
         sources: {
           orderBy: { extractedAt: 'asc' },
-          select: { rawDocument: { select: { url: true, body: true, source: { select: { name: true } } } } },
+          select: { rawDocument: { select: { url: true, body: true, publisherName: true, source: { select: { name: true } } } } },
         },
       },
     });
@@ -81,7 +81,7 @@ export async function fillNewsroomBriefs({
           const brief = await summarise({
             title: event.title,
             content: source.body,
-            sourceName: source.source.name,
+            sourceName: source.publisherName || source.source.name,
           });
           if (suitableBrief(source.body, brief) && publicStory({ ...event, ...brief })) {
             const saved = await prisma.npEvent.updateMany({
