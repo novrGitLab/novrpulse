@@ -276,7 +276,9 @@ function PickOwnPanel({ functionId, stories, takenIds, onPick, onCancel }) {
 /**
  * One section block in step 1: the AI's suggestions for that section, plus a
  * "+ Pick your own" affordance. A section with no suggestions shows the picker
- * only (or nothing but an empty note).
+ * only (or nothing but an empty note). A manually picked story has no AI
+ * judgement row, so it is rendered from the parent's `selected` pick — that is
+ * the immediate confirmation that Add took effect.
  *
  * `aiError` is a fixed code, never a raw message:
  *   'AI_NOT_CONFIGURED'        — the request failed because AI is not set up.
@@ -285,18 +287,44 @@ function PickOwnPanel({ functionId, stories, takenIds, onPick, onCancel }) {
  * A provider/request failure is rendered with a safe, actionable line and is
  * never confused with "no suggestion for this section today".
  */
-function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, ...rowProps }) {
+function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, selected, ...rowProps }) {
   const [pickOpen, setPickOpen] = useState(false);
   const providerFailed = aiError === 'AI_PROVIDER_ERROR';
+  // `selected` is THIS section's pick as the parent holds it. A manually picked
+  // story carries `judgementId: null`, so it is never an AI suggestion row — it
+  // needs its own selection line, or Add would look like a no-op.
+  const manualSelected = selected?.manual === true;
 
   return (
     <section className="border-b border-border pb-5">
       <div className="mb-3 flex items-center gap-3">
         <SectionCaption functionId={functionId} />
         <span className="ml-auto text-[12px] text-muted-foreground">
-          {loading ? 'Finding suggestions…' : aiError ? '' : `${suggestions.length} suggestion${suggestions.length === 1 ? '' : 's'}`}
+          {loading
+            ? 'Finding suggestions…'
+            : aiError
+              ? ''
+              : `${suggestions.length} AI suggestion${suggestions.length === 1 ? '' : 's'}`}
         </span>
       </div>
+
+      {manualSelected && (
+        <div className="mb-3 rounded-lg border border-primary/50 bg-primary/5 p-3.5 ring-1 ring-primary/30">
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-display text-[15px] font-bold leading-[1.3] text-foreground">
+                {selected.title || 'Untitled story'}
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+                <span className="font-semibold">{selected.source || 'From today\'s newsroom'}</span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">
+                  <Check className="h-3 w-3" /> Added — drafting next
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="space-y-2">{[0, 1].map((i) => <Skeleton key={i} className="h-16 w-full" />)}</div>
@@ -311,7 +339,13 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, ..
       ) : aiError === 'AI_REQUEST_ERROR' ? (
         <p className="text-[13px] text-muted-foreground">Choose a story for this section.</p>
       ) : suggestions.length === 0 ? (
-        <p className="text-[13px] italic text-muted-foreground">No suggestion for this section today.</p>
+        manualSelected ? (
+          <p className="text-[13px] italic text-muted-foreground">
+            No AI suggestion for this section today — your picked story is selected above.
+          </p>
+        ) : (
+          <p className="text-[13px] italic text-muted-foreground">No suggestion for this section today.</p>
+        )
       ) : (
         <div className="space-y-2">
           {suggestions.map((row) => (
@@ -1302,6 +1336,7 @@ export default function PulseWizard() {
                           : null
                   }
                   pickedIds={pickedJudgementIds}
+                  selected={picks[functionId] ?? null}
                   onUse={(row) => onUse(functionId, row)}
                   onReject={onReject}
                   onPick={(fn, s) => onPickOwn(fn, s)}
