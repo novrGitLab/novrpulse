@@ -46,6 +46,119 @@ async function attachItemToSection({ briefingId, functionId, publishItemId }) {
 }
 
 /**
+ * Read one non-negative count, or null when the summary does not carry it.
+ * Defensive so an absent/renamed field hides a figure instead of showing "0".
+ */
+function summaryCount(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.floor(value);
+  }
+  return null;
+}
+
+/**
+ * How many stories the pass COLLECTED (fetched from sources), or null when no
+ * shape carries a count.
+ *
+ * The two collection paths report this differently (see `pullItemsAndCreateEvents`
+ * and `storeRun`/pipeline):
+ *   • collector path — `items` is a NUMBER (items pulled);
+ *   • in-app path    — `items` is the pipeline REPORT's total item ARRAY count,
+ *                      and the raw ingest ITEM array may also be `report.items`.
+ * `events` is deliberately NOT used: it is the count of TOUCHED event rows, not
+ * the number collected. An unknown shape yields null ("not available"), never 0.
+ */
+export function collectedCount(result) {
+  const readItems = (holder) => {
+    const v = holder?.items;
+    if (typeof v === 'number') return summaryCount(v);
+    // Legacy: `items` as an array is the collected item list.
+    if (Array.isArray(v)) return v.length;
+    return null;
+  };
+  // Root first (collector number / legacy array), then the in-app `report`.
+  const direct = readItems(result);
+  if (direct !== null) return direct;
+  return readItems(result?.report);
+}
+
+/**
+ * Turn the collection-pass result (`POST /pulse/collect/pass` → polled result)
+ * into the lines the desk sees after "Pull latest".
+ *
+ * The four figures are kept SEPARATE because they mean different things (see
+ * `packages/ingest` `storeRun`/pipeline + `pulseController.runPulseCollection`):
+ *   • Collected — stories fetched from sources (`result.items` as a number on
+ *     the collector path, or the array under `result.report.items`);
+ *   • Stored    — new events written from them (`result.stored`);
+ *   • Skipped   — items not stored as new events (`result.skipped`);
+ *   • Classified — stories the post-collection AI pass flagged. That pass may
+ *     cover the UNCLASSIFIED BACKLOG as well as the new rows, so it is NOT
+ *     "newly pulled". The "touched" `events` count is never shown as collected.
+ *
+ * `result.classification` (object) is the sanitized summary from
+ * `services/novrpulse/classificationSummary.js`. It is authoritative for the
+ * classification figures and status; the legacy numeric `result.classified` is
+ * only a fallback when the object is absent. Only counts and the closed status
+ * are used — no raw provider text is ever surfaced. A `failed` status becomes an
+ * explicit failure line; `not_configured` is silent (AI simply is not set up).
+ *
+ * Pure and side-effect free so it can be unit-tested without the page.
+ *
+ * @param {any} result the collection-pass result
+ * @returns {{tone:'ok'|'warn', parts:string[], notices:string[]}}
+ */
+export function describeCollectionResult(result) {
+  const r = result ?? {};
+  const collected = collectedCount(result);
+  const stored = summaryCount(r.stored);
+  const skipped = summaryCount(r.skipped);
+
+  const cls = r.classification && typeof r.classification === 'object' ? r.classification : null;
+  const classified =
+    cls !== null
+      ? summaryCount(cls.classified)
+      : summaryCount(r.classified); // legacy numeric field
+
+  // Collected is stated honestly: a real count, or "unavailable" — never a
+  // fabricated 0 from an unrelated field.
+  const parts = [collected === null ? 'Collected: unavailable' : `Collected: ${collected}`];
+  if (stored !== null) parts.push(`Stored: ${stored}`);
+  if (skipped !== null) parts.push(`Skipped: ${skipped}`);
+  // A `not_configured` pass did not classify anything — do not show a 0.
+  if (classified !== null && cls?.status !== 'not_configured') {
+    parts.push(`Classified: ${classified}`);
+  }
+
+  const notices = [];
+  if (collected === null) {
+    notices.push('The number of collected stories was not reported by this pass.');
+  }
+  const failedStories = summaryCount(cls?.failedStories) ?? 0;
+  const skippedEntries = summaryCount(cls?.skippedEntries) ?? 0;
+  if (cls?.status === 'failed') {
+    notices.push(
+      failedStories > 0
+        ? `AI classification failed — ${failedStories} ${failedStories === 1 ? 'story' : 'stories'} were not classified. They stay unclassified until the next run.`
+        : 'AI classification failed for this pass. Collected stories stay unclassified until the next run.',
+    );
+  } else if (cls?.status === 'partial') {
+    const missed = failedStories + skippedEntries;
+    notices.push(
+      missed > 0
+        ? `AI classification was partial — ${missed} ${missed === 1 ? 'entry' : 'entries'} could not be classified.`
+        : 'AI classification was partial for this pass.',
+    );
+  } else if (cls === null && classified === null) {
+    // No classification report at all (older backend): say so rather than imply 0.
+    notices.push('Classification did not run for this pass.');
+  }
+
+  const tone = cls?.status === 'failed' ? 'warn' : 'ok';
+  return { tone, parts, notices };
+}
+
+/**
  * PULSE — TODAY. The single-screen edition desk.
  *
  * One screen, three moves (the owner's daily job), matching the approved
@@ -817,10 +930,11 @@ export default function PulseToday() {
     setPullNote(null);
     try {
       const summary = await pull.mutateAsync();
-      // Both collection paths report the new events as `events` (in-app also
-      // carries `stored`; the collector path carries `items`). Prefer `events`.
-      const newCount = summary?.events ?? summary?.stored ?? 0;
-      setPullNote({ kind: 'ok', text: `Pulled: ${newCount} new` });
+      // Report the real collection figures separately (collected / stored /
+      // skipped / classified). "Classified" counts the AI pass over unclassified
+      // rows — including backlog — so it is never labelled "new". Both collection
+      // paths shape the result this way; see `describeCollectionResult`.
+      setPullNote({ kind: 'ok', ...describeCollectionResult(summary) });
     } catch (err) {
       if (err?.status === 403) {
         setPullNote({ kind: 'error', text: 'Only an admin can pull from sources.' });
@@ -904,17 +1018,23 @@ export default function PulseToday() {
           </p>
         )}
         {pullNote && !pull.isPending && (
-          <p
-            role="status"
-            className={
-              'mb-4 rounded-md px-4 py-2.5 text-[13px] ' +
-              (pullNote.kind === 'ok'
-                ? 'bg-success/10 text-success'
-                : 'bg-destructive/10 text-destructive')
-            }
-          >
-            {pullNote.text}
-          </p>
+          pullNote.kind === 'ok' ? (
+            <div role="status" className="mb-4 rounded-md bg-success/10 px-4 py-2.5 text-[13px] text-success">
+              <p>
+                Pulled latest. <span className="font-semibold">{pullNote.parts.join(' · ')}</span>
+              </p>
+              {pullNote.notices.length > 0 && (
+                <p className="mt-1 text-warning">{pullNote.notices.join(' ')}</p>
+              )}
+            </div>
+          ) : (
+            <p
+              role="status"
+              className="mb-4 rounded-md bg-destructive/10 px-4 py-2.5 text-[13px] text-destructive"
+            >
+              {pullNote.text}
+            </p>
+          )
         )}
 
 

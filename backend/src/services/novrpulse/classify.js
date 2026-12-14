@@ -391,7 +391,13 @@ export function normalizeClassifications(out) {
  * @param {boolean} [input.functionless] accepted for API stability (unused; the
  *   selector is always "any flag IS NULL").
  * @param {object} [input.llm] inject a client (tests)
- * @returns {Promise<{ candidates:number, classified:number, batches:number, skipped:number, results:Array<object> }>}
+ * @returns {Promise<{ candidates:number, classified:number, batches:number, skipped:number, resolvedIds:string[], unresolvedIds:string[], results:Array<object> }>}
+ *   `skipped` is the legacy lossy counter (failed batch stories + malformed/
+ *   index-less entries). `resolvedIds`/`unresolvedIds` are the ADDITIVE,
+ *   faithful per-candidate outcome: a duplicate index, an empty/malformed
+ *   per-story response, or a `count: 0` write leaves its story unresolved even
+ *   though no error record exists. Consumers that must report which stories
+ *   were not classified use `unresolvedIds`, never `skipped`.
  * @throws {AppError} 503 AI_NOT_CONFIGURED
  */
 export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = CLASSIFY_MAX_EVENTS, regionBackfill = false, llm } = {}) {
@@ -399,7 +405,7 @@ export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = 
 
   const events = await findUnclassified({ limit, regionBackfill });
   if (events.length === 0) {
-    return { candidates: 0, classified: 0, batches: 0, skipped: 0, results: [] };
+    return { candidates: 0, classified: 0, batches: 0, skipped: 0, resolvedIds: [], unresolvedIds: [], results: [] };
   }
 
   const client = llm || getLlm();
@@ -409,6 +415,13 @@ export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = 
   let skipped = 0;
   let calls = 0;
   const results = [];
+  // ADDITIVE ACCURATE COVERAGE: the set of story ids this run actually WROTE,
+  // and the candidates that ended still unresolved. `skipped` and `results`
+  // are additive-compatible but lossy (a malformed/empty per-story response
+  // increments `skipped` with NO error record; a duplicate/index-less entry
+  // increments it without naming a story), so a consumer that needs to know
+  // which stories are unresolved MUST use `unresolvedIds`, not `skipped`.
+  const resolvedIds = new Set();
 
   /** Call the model for a list of events and return the raw (normalized) entries. */
   async function completeEntries(subjects) {
@@ -483,6 +496,7 @@ export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = 
       const applied = await applyEntry(entry, target);
       if (applied) {
         covered.add(target.id);
+        resolvedIds.add(target.id);
         classified += 1;
         results.push(applied);
       }
@@ -508,6 +522,7 @@ export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = 
       const entry = solo.find((e) => parseClassificationEntry(e)?.index === 1) ?? solo[0];
       const applied = await applyEntry(entry, target);
       if (applied) {
+        resolvedIds.add(target.id);
         classified += 1;
         results.push(applied);
       } else {
@@ -524,7 +539,19 @@ export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = 
   }
 
   logger.info({ candidates: events.length, classified, skipped, batches: batches.length, calls }, 'classification run complete');
-  return { candidates: events.length, classified, batches: batches.length, skipped, results };
+  const candidateIds = events.map((e) => e.id);
+  return {
+    candidates: events.length,
+    classified,
+    batches: batches.length,
+    skipped,
+    // ADDITIVE: exactly the candidate stories this run wrote, and those it did
+    // NOT — derived from actual writes, so it cannot drift from the model's
+    // (or the DB's) lossy entry counts.
+    resolvedIds: candidateIds.filter((id) => resolvedIds.has(id)),
+    unresolvedIds: candidateIds.filter((id) => !resolvedIds.has(id)),
+    results,
+  };
 }
 
 /**

@@ -42,6 +42,11 @@ import { pillarLabel } from './pillars.js';
  * ONLY its filled slots (no empty source links, no repeated placeholder rows).
  * The pre-rendered section blocks are injected as RAW HTML via `RAWSECTIONS`;
  * every untrusted value inside them is escaped here at build time.
+ *
+ * MANUAL vs GENERATED COPY: a piece whose provenance tag is `manual@…` (the
+ * free-write path) is rendered IN FULL in the edition body — every typed
+ * paragraph, heading line and line break, escaped. Generated/news pieces keep
+ * the short email teaser. The 📅 Events block (fn 5) is unchanged for both.
  */
 
 import { readFileSync } from 'node:fs';
@@ -212,6 +217,76 @@ export function buildTeaser(text, maxChars = 240) {
 }
 
 /**
+ * Whether a publish item's `templateVersion` marks it as MANUALLY authored.
+ * The publish controller writes `manual@2.0.0` for the free-write path; the
+ * generated/from-event paths write `canvas@…`, so the tag is a stable, explicit
+ * provenance signal. A manual piece may still have a backing event, so this is
+ * the ONLY correct manual test.
+ *
+ * @param {unknown} templateVersion
+ * @returns {boolean}
+ */
+export function isManualProvenance(templateVersion) {
+  return typeof templateVersion === 'string' && templateVersion.trim().toLowerCase().startsWith('manual@');
+}
+
+/**
+ * The editor's FULL typed text for a manually authored piece, WITH structure.
+ *
+ * The composed body is `"<headline>\n\n<text>"` — the composer ALWAYS prepends
+ * the headline (an optional trailing `Reference:` line has already been stripped
+ * by the caller). This removes the first non-empty line ONCE when it matches the
+ * (whitespace-normalised) headline and returns everything after it unchanged:
+ * paragraph breaks, line breaks and any uppercase heading lines the editor typed
+ * are preserved. Whitespace-only edge lines are trimmed; interior content is
+ * never collapsed. The headline is still shown once by the caller's display
+ * heading.
+ *
+ * @param {string} copy  The composed body with any reference line removed.
+ * @param {string} headline  The headline derived from that body.
+ * @returns {string}
+ */
+export function manualBodyText(copy, headline) {
+  const text = String(copy ?? '');
+  // Compare with the SAME normalisation `parseComposedBody` uses to derive the
+  // headline (collapse all whitespace + trim), so repeated spaces, tabs or a
+  // padded line still match and the headline is removed instead of duplicated.
+  const head = collapseWhitespace(headline);
+  // Nothing to strip when the headline came from elsewhere (e.g. the event title).
+  if (!head) return text.trim();
+
+  // `composeManualBody` ALWAYS prepends the headline, so the first non-empty line
+  // is the prepended headline. When it matches (whitespace-normalised) remove
+  // exactly that line ONCE, unconditionally, and return the remaining prose with
+  // its structure preserved. Any later line that resembles the headline is the
+  // editor's own copy and is kept.
+  const lines = text.split(/\r?\n/);
+  let idx = 0;
+  while (idx < lines.length && lines[idx].trim() === '') idx += 1;
+  if (idx >= lines.length || collapseWhitespace(lines[idx]) !== head) return text.trim();
+  return lines.slice(idx + 1).join('\n').trim();
+}
+
+/**
+ * Render the editor's typed text for a manually authored story as escaped
+ * paragraphs. Line breaks inside a paragraph render as `<br>` so the typed
+ * structure survives; a blank line starts a new paragraph. Every character is
+ * escaped — this is the ONLY path manual prose takes into the email.
+ *
+ * @param {string} text
+ * @returns {string}  Escaped inner HTML, or '' when there is no text.
+ */
+export function manualTextHtml(text) {
+  const blocks = String(text ?? '')
+    .split(/\n[ \t]*\n/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+  return blocks
+    .map((block) => escapeHtml(block).replace(/\r?\n/g, '<br>'))
+    .join('<br><br>');
+}
+
+/**
  * Derive a story's display fields from a briefing section item (any pillar).
  *
  *  - Headline uses the edited copy, with the linked title as a fallback.
@@ -233,10 +308,18 @@ export function buildTeaser(text, maxChars = 240) {
  *  - `source` is the linked event's source name, else 'NovrPulse'.
  *  - `teaser` is the short first one-to-two sentences for the email body; the
  *    full `body` is retained for the web article render.
+ *  - `manual` / `manualText`: a MANUALLY authored piece is identified by its
+ *    explicit provenance tag (`templateVersion` beginning `manual@`, written by
+ *    `createManualItem`) — NOT by the absence of an event, because a manual piece
+ *    MAY be backed by an event. For such a piece the editor's typed text is
+ *    carried verbatim in `manualText` (headline removed once, reference line
+ *    stripped, original line breaks and paragraph structure preserved) so the
+ *    email renders EVERYTHING that was typed. Generated/news pieces keep the
+ *    short teaser.
  *
  * @param {object} link  A briefing section item with an included `publishItem`.
  * @param {{publishedEventIds?: Set<string>}} [opts]
- * @returns {{functionId:number, headline:string,source:string,sourceUrl:string,siteUrl:string,sitePublished:(boolean|undefined),publisherUrl:string,publisherSource:string,teaser:string,slots:Record<string,string>,body:string}|null}
+ * @returns {{functionId:number, headline:string,source:string,sourceUrl:string,siteUrl:string,sitePublished:(boolean|undefined),publisherUrl:string,publisherSource:string,teaser:string,manual:boolean,manualText:string,slots:Record<string,string>,body:string}|null}
  */
 export function buildStory(link, opts = {}) {
   const item = link?.publishItem;
@@ -252,6 +335,11 @@ export function buildStory(link, opts = {}) {
   const copy = reference ? body.slice(0, referenceLine.index).trimEnd() : body;
   const parsed = parseComposedBody(copy, functionId);
   const headline = parsed.headline || collapseWhitespace(event?.title) || 'Untitled';
+
+  // Manually authored pieces are marked by explicit provenance (never inferred
+  // from "no event"): the editor typed the copy and it must not be truncated.
+  const manual = isManualProvenance(item?.templateVersion);
+  const manualText = manual ? manualBodyText(copy, headline) : '';
 
   // OUR article URL, only meaningful when the item links to a real event.
   const siteUrl = event?.id ? publicOrigin + '/news/' + encodeURIComponent(event.id) : '';
@@ -282,6 +370,8 @@ export function buildStory(link, opts = {}) {
     publisherUrl: safeUrl(publisherUrl) || '',
     publisherSource,
     teaser: buildTeaser(parsed.slots.SUMMARY || parsed.slots['WHAT HAPPENED'] || copy),
+    manual,
+    manualText,
     photos: displayPhotos(link),
     imageUrl: mediaUrl(link.imageUrl),
     imageAlt: link.imageAlt || '',
@@ -631,9 +721,17 @@ export function buildTokenMap(vm) {
       // SHORT teaser for the email: the full slot prose lives on the web article
       // (auto-published at send time). Fall back to the first paragraph of the
       // body when a teaser could not be derived.
-      const teaser = story.teaser || String(story.body || '').trim().split(/\n\s*\n/)[0] || '';
-      const paragraphs = teaser
-        ? '<p style="font:16px/1.6 Georgia,serif;margin:12px 0">'+escapeHtml(teaser)+'</p>'
+      // MANUAL pieces render everything the editor typed (escaped, paragraph and
+      // line structure preserved). Generated/news pieces keep the short teaser:
+      // their full slot prose lives on the web article. The 📅 Events pillar
+      // (fn 5) is EXCLUDED: its rendering is unchanged for every origin.
+      const prose = story.manual && story.functionId !== 5
+        ? manualTextHtml(story.manualText)
+        : escapeHtml(
+            story.teaser || String(story.body || '').trim().split(/\n\s*\n/)[0] || '',
+          );
+      const paragraphs = prose
+        ? '<p style="font:16px/1.6 Georgia,serif;margin:12px 0">'+prose+'</p>'
         : '';
       const photo = (story.photos || [])
         .map((image) => {
@@ -723,6 +821,9 @@ export default {
   parseComposedBody,
   buildStory,
   buildTeaser,
+  isManualProvenance,
+  manualBodyText,
+  manualTextHtml,
   groupStories,
   selectStories,
   buildTokenMap,

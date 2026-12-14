@@ -45,8 +45,33 @@ function makeStore(seed = {}) {
   let itemSeq = 0;
   let ajSeq = 0;
 
+  // Does one publish item satisfy a Prisma publish-item `where`? Null constraints
+  // match a missing column (Prisma treats undefined like NULL) and `createdAt:{gte}`
+  // is the 24h "in play" cutoff. Shared by the relation predicates below and the
+  // select-shaping post-filter, so the WHERE and the returned shape agree.
+  function matchesPublishItem(p, where = {}) {
+    return Object.entries(where).every(([k, v]) => {
+      if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
+        if ('gte' in v) return p[k] instanceof Date && p[k].getTime() >= new Date(v.gte).getTime();
+        if ('in' in v) return v.in.includes(p[k]);
+        if ('not' in v) return p[k] !== v.not;
+      }
+      if (v === null) return p[k] === null || p[k] === undefined;
+      return p[k] === v;
+    });
+  }
+
+  // `eq` evaluates a Prisma-style WHERE. It honours the relation filter the
+  // recommender now pushes into SQL (`publishItems: { none | some: {...} }`) with
+  // real Prisma semantics, so a change to that predicate is caught here rather
+  // than silently dropping every event.
   function eq(row, where = {}) {
     return Object.entries(where).every(([k, v]) => {
+      if (k === 'publishItems' && v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) {
+        const items = row.publishItems ?? [];
+        if ('none' in v) return !items.some((p) => matchesPublishItem(p, v.none));
+        if ('some' in v) return items.some((p) => matchesPublishItem(p, v.some));
+      }
       if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
         if ('not' in v) return row[k] !== v.not;
         if ('in' in v) return v.in.includes(row[k]);
@@ -78,8 +103,23 @@ function makeStore(seed = {}) {
     },
     async findMany({ where = {}, orderBy, take, select } = {}) {
       let rows = events.filter((e) => eq(e, where));
-      if (orderBy?.publishedAt === 'desc') {
-        rows = [...rows].sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
+      // Honour BOTH the legacy single-key and the new array form
+      // [{publishedAt:'desc'},{createdAt:'desc'},{id:'desc'}]. Sorting only; the
+      // assertions are unchanged - this just models Prisma's deterministic order.
+      if (orderBy) {
+        const clauses = Array.isArray(orderBy) ? orderBy : [orderBy];
+        const cmp = (a, b) => {
+          for (const clause of clauses) {
+            const [key, dir] = Object.entries(clause)[0];
+            const av = key === 'publishedAt' || key === 'createdAt' ? (a[key]?.getTime?.() ?? 0) : a[key];
+            const bv = key === 'publishedAt' || key === 'createdAt' ? (b[key]?.getTime?.() ?? 0) : b[key];
+            const order = dir === 'desc' ? -1 : 1;
+            if (av < bv) return -1 * order;
+            if (av > bv) return 1 * order;
+          }
+          return 0;
+        };
+        rows = [...rows].sort(cmp);
       }
       if (typeof take === 'number') rows = rows.slice(0, take);
       // The nested `publishItems.where` the recommender passes (the three live
@@ -1273,6 +1313,52 @@ describe('aiDraft — recommend 24h in-play cutoff', () => {
         .recommendations[0].judgements.map((j) => j.eventId),
       ['reusable'],
     );
+  });
+
+  // REGRESSION (page-1 starvation): 200 NEWEST events are all "in play"; the one
+  // eligible event is OLDER. The in-play exclusion must run in SQL (the relation
+  // filter) BEFORE the take:200 cap, or the eligible event is crowded out by rows
+  // that are filtered afterwards. Assert it survives the cap.
+  test('REGRESSION: an eligible event BEHIND 200 in-play candidates is still surfaced (no page-1 starvation)', async () => {
+    const now = Date.now();
+    const inPlayAt = new Date(now - 2 * 3_600_000); // <24h => in play
+    const wall = Array.from({ length: 200 }, (_, i) => event({
+      id: 'wall-' + i,
+      title: 'In play ' + i,
+      publishedAt: new Date(now - i * 1000), // newest first
+      publishItems: [liveItem({ id: 'pi-wall-' + i, createdAt: inPlayAt })],
+    }));
+    // Older than every wall row, but eligible (no live draft).
+    const eligible = event({
+      id: 'eligible-old',
+      title: 'Eligible older story behind the wall',
+      publishedAt: new Date(now - 200 * 1000),
+    });
+    const store = makeStore({ events: [...wall, eligible] });
+
+    const out = await withPrisma(store, () => recommendCandidates({ now: new Date(now) }));
+    assert.deepEqual(out.candidates.map((c) => c.id), ['eligible-old'],
+      'the eligible event must not be crowded out by 200 in-play rows');
+  });
+
+  test('REGRESSION: the same starvation holds under a newsroom restriction', async () => {
+    const now = Date.now();
+    const inPlayAt = new Date(now - 2 * 3_600_000);
+    const wall = Array.from({ length: 200 }, (_, i) => event({
+      id: 'rwall-' + i,
+      title: 'In-play restricted ' + i,
+      publishedAt: new Date(now - i * 1000),
+      publishItems: [liveItem({ id: 'pi-rwall-' + i, createdAt: inPlayAt })],
+    }));
+    const eligible = event({ id: 'r-eligible', title: 'Restricted eligible behind wall', publishedAt: new Date(now - 400 * 1000) });
+    const store = makeStore({ events: [...wall, eligible] });
+    const restrictIds = [...wall.map((e) => e.id), 'r-eligible'];
+
+    const out = await withPrisma(store, () =>
+      recommendCandidates({ now: new Date(now), restrictToEventIds: restrictIds }));
+
+    assert.deepEqual(out.candidates.map((c) => c.id), ['r-eligible'],
+      'restriction is an `id in` filter composed with the pre-cap exclusion; the eligible id survives');
   });
 });
 

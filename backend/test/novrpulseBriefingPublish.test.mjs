@@ -191,11 +191,11 @@ async function call(fn, req) {
 }
 
 /** A section row with one publish item at position 0. */
-function sectionWithItem({ functionId, body }) {
+function sectionWithItem({ functionId, body, templateVersion = 'canvas@1.0.0' }) {
   return {
     section: { id: `sec-${functionId}`, briefingId: 'br-1', functionId, position: functionId, state: 'ready', note: null },
     item: { id: `si-${functionId}`, sectionId: `sec-${functionId}`, publishItemId: `pi-${functionId}`, position: 0 },
-    publish: { id: `pi-${functionId}`, functionId, contentType: 'briefing', body, tier: 'public', event: null },
+    publish: { id: `pi-${functionId}`, functionId, contentType: 'briefing', body, tier: 'public', templateVersion, event: null },
   };
 }
 
@@ -578,6 +578,71 @@ describe('briefing publish: Option A auto-publishes full articles', () => {
       if (realNpEvent === undefined) delete prisma.npEvent;
       else prisma.npEvent = realNpEvent;
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2b. REGRESSION (2026-12-14): manually typed pieces are not truncated, and the
+// preview endpoint and the fake send render the SAME full text.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('briefing publish: manual pieces are never truncated (preview = send)', () => {
+  const LONG_FINAL =
+    'This long closing sentence is intentionally well over the two-hundred-and-forty character teaser budget so a teaser-based render would silently drop its tail — which is exactly the defect being repaired here, since an editor typed every word of it.';
+
+  function manualStore() {
+    const s6 = sectionWithItem({
+      functionId: 6,
+      templateVersion: 'manual@2.0.0',
+      body: [
+        'Manual outreach headline',
+        '',
+        'WHAT WE DID',
+        'First outreach paragraph.',
+        '',
+        'SECOND HEADING',
+        'Second outreach paragraph.',
+        '',
+        LONG_FINAL,
+      ].join('\n'),
+    });
+    return makeStore({
+      briefings: [{ id: 'br-1', briefingDate: new Date('2026-11-25T00:00:00Z'), title: null, status: 'draft', publishedAt: null }],
+      sections: [s6.section, ...[1, 2, 3, 4, 5, 7, 8, 9, 10].map((functionId) => ({ id: 'empty-' + functionId, briefingId: 'br-1', functionId, position: functionId, state: 'no_updates' }))],
+      sectionItems: [s6.item],
+      publishItems: [s6.publish],
+    });
+  }
+
+  test('the preview renders the full manual text (paragraphs, headings, long sentence)', async () => {
+    const store = manualStore();
+    const { statusCode, payload } = await withPrisma(store, () => call(previewBriefing, { params: { id: 'br-1' } }));
+    assert.equal(statusCode, 200);
+    assert.ok(payload.html.includes('WHAT WE DID'), 'uppercase heading preserved');
+    assert.ok(payload.html.includes('First outreach paragraph.'));
+    assert.ok(payload.html.includes('Second outreach paragraph.'));
+    assert.ok(payload.html.includes(LONG_FINAL), 'the full final sentence is present');
+  });
+
+  test('the fake send carries the same full manual text as the preview', async () => {
+    const store = manualStore();
+    stubFetch((path) => {
+      if (path === '/campaigns') return { id: 'cmp-manual' };
+      if (path === '/campaigns/cmp-manual/send') return { success: true, data: {} };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const previewRes = await withPrisma(store, () => call(previewBriefing, { params: { id: 'br-1' } }));
+    const { statusCode, payload } = await withPrisma(store, () =>
+      call(publishBriefing, { user: { id: 'u', role: 'ADMIN' }, params: { id: 'br-1' }, body: { segments: ['seg-abc'] } }),
+    );
+    assert.equal(statusCode, 200);
+    assert.equal(payload.sent, true);
+
+    const sendHtml = calls.find((c) => c.path === '/campaigns').body.body;
+    assert.ok(sendHtml.includes(LONG_FINAL), 'the sent email carries the full final sentence');
+    assert.ok(sendHtml.includes('WHAT WE DID'), 'the sent email keeps the uppercase heading');
+    assert.equal(sendHtml, previewRes.payload.html, 'manual-only preview and send are byte-identical');
   });
 });
 
