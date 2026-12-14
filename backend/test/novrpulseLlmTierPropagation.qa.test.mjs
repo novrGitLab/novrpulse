@@ -1,24 +1,47 @@
-﻿import { test, describe, after } from 'node:test';
+﻿import { test, describe, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { snapshotEnv } from './fixtures/qa-synthetic-env.cjs';
+import dotenv from 'dotenv';
 
-import { prisma } from '../src/utils/prisma.js';
-import { classifyEvents, CLASSIFY_TIER, CLASSIFY_SCHEMA, CLASSIFY_BATCH_SIZE } from '../src/services/novrpulse/classify.js';
-import { novrPulseAnalysers } from '../src/services/novrpulse/analysers.js';
-import { recommendEvents, rewriteEventToDraft } from '../src/services/novrpulse/aiDraft.js';
+// Initialize the config snapshot before any application import, including under
+// ordinary node --test discovery. The local dotenv mock prevents all .env reads.
+const synthetic = {
+  NODE_ENV: 'test',
+  DATABASE_URL: 'file:./qa-noop.db',
+  JWT_SECRET: 'qa-only-' + 'a1b2c3d4'.repeat(8),
+  NP_LLM_API_KEY: 'test-double-only',
+  NP_LLM_BASE_URL: 'http://127.0.0.1:9/v1',
+  LOG_LEVEL: 'silent',
+};
+const savedEnv = new Map(Object.keys(synthetic).map((key) => [key, process.env[key]]));
+after(() => {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+Object.assign(process.env, synthetic);
+const dotenvConfig = mock.method(dotenv, 'config', () => ({ parsed: {} }));
+let config, prisma, classifyEvents, CLASSIFY_TIER, CLASSIFY_SCHEMA, CLASSIFY_BATCH_SIZE;
+let novrPulseAnalysers, recommendEvents, rewriteEventToDraft;
+try {
+  ({ config } = await import('../src/config/env.js'));
+  ({ prisma } = await import('../src/utils/prisma.js'));
+  ({ classifyEvents, CLASSIFY_TIER, CLASSIFY_SCHEMA, CLASSIFY_BATCH_SIZE } = await import('../src/services/novrpulse/classify.js'));
+  ({ novrPulseAnalysers } = await import('../src/services/novrpulse/analysers.js'));
+  ({ recommendEvents, rewriteEventToDraft } = await import('../src/services/novrpulse/aiDraft.js'));
+} finally {
+  dotenvConfig.mock.restore();
+}
 
 // QA — TIER PROPAGATION and COUNT semantics through the REAL services.
 //
-// Config is synthetic (preload fixture: DOTENV_CONFIG_PATH may be missing; the
-// fixture disables dotenv and sets test values BEFORE these imports). The fake
+// Config is synthetic (local setup disables dotenv and sets test values BEFORE
+// application imports). The fake
 // LLM returns a TYPED RESULT and records every request, so assertions pin which
 // TIER the service asked for. Which MODEL a tier maps to is the client's job and
 // is proven in novrpulseLlmCompatibility.qa.test.mjs. The fake Prisma below
 // evaluates the REAL Prisma-style relation predicate publishItems.none so
 // eligibility/restriction failures are caught, not masked.
-
-const env = snapshotEnv();
-after(() => env.restore());
 
 // ── fake Prisma ────────────────────────────────────────────────────────────
 function inPlay(item, cutoff) {
@@ -125,9 +148,10 @@ function fakeLlm(result) {
   const calls = [];
   return { calls, async complete(req) { calls.push(req); return typeof result === 'function' ? result(req) : result; }, model: (t) => ('model-' + t) };
 }
-function withApiKey(fn) {
-  env.set('NP_LLM_API_KEY', 'test-key');
-  return fn();
+async function withApiKey(fn) {
+  const saved = config.novrpulse.llm.apiKey;
+  config.novrpulse.llm.apiKey = 'test-double-only';
+  try { return await fn(); } finally { config.novrpulse.llm.apiKey = saved; }
 }
 function evt(id, over = {}) {
   return { id, title: 'T ' + id, summary: '', publishedAt: new Date(), isCybersecurity: null, isThreatIntel: null, cyberRegion: null,

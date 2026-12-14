@@ -34,7 +34,7 @@ const select = {
   },
   sources: {
     orderBy: { extractedAt: 'asc' },
-    select: { rawDocument: { select: { url: true, source: { select: { name: true } } } } },
+    select: { rawDocument: { select: { url: true, publisherName: true, source: { select: { name: true } } } } },
   },
 };
 
@@ -97,7 +97,7 @@ export function publicStory(event) {
     href: '/news/' + encodeURIComponent(event.id),
     images,
     image: images[0] ?? null,
-    source: event.articlePublished?.sourceName || source.source.name,
+    source: event.articlePublished?.sourceName || source.publisherName || source.source.name,
     sourceUrl,
     region,
     desk: deskLabel[region] || 'Security',

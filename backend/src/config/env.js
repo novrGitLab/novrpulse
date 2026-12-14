@@ -165,16 +165,25 @@ export const config = {
       baseUrl: process.env.NP_LLM_BASE_URL || process.env.NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1',
       provider: process.env.NP_LLM_PROVIDER || 'nvidia-nim',
 
-      // Cheap/fast tier: bulk tagging, entity extraction, classification.
-      // Verified working on the NIM key 2026-11-09 (clean JSON via response_format).
-      bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-bolt-e4b',
+      // Cloudflare Workers AI transport (optional). When BOTH are set, EVERY LLM
+      // tier (classification, drafting, rewriter) is dispatched to Cloudflare
+      // `/ai/run/{model}` instead of the OpenAI SDK. The model strings below stay
+      // verbatim (e.g. `@cf/meta/llama-3.3-70b-instruct-fp8-fast`). Unset = the
+      // OpenAI-compatible path is used unchanged.
+      cloudflare: {
+        accountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
+        apiToken: process.env.CLOUDFLARE_AI_API_KEY || '',
+        baseUrl: process.env.CLOUDFLARE_AI_BASE_URL || '',
+      },
 
-      // Frontier tier: summaries, and F8 CyberIntel analysis. Defaults to the
-      // same model until a verified larger one is chosen: most other NIM slugs
-      // returned 410 (retired) or 404 (not entitled) on the current key, and
-      // `nemotron-3.5-lightning` is a REASONING model whose text lands in
-      // `reasoning_content`, not `content` — unusable for JSON extraction.
-      frontierModel: process.env.NP_FRONTIER_MODEL || 'nvidia/nemotron-3.5-bolt-e4b',
+      // Cheap/fast tier: bulk tagging, entity extraction, classification.
+      // Basic JSON smoke-verified 2026-12-14; not the full pipeline proven.
+      bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      // Classification has its own fast model; edition suggestions still use bulk.
+      classifyModel: process.env.NP_CLASSIFY_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      // Frontier tier: summaries, and F8 CyberIntel analysis. Same model;
+      // basic JSON smoke-verified 2026-12-14, not the full pipeline proven.
+      frontierModel: process.env.NP_FRONTIER_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 
       // Optional single fallback: on primary retry exhaustion the client makes
       // ONE attempt against this model (same credentials unless overridden).

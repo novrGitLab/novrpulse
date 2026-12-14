@@ -100,6 +100,7 @@ function getLlm() {
       apiKey: c.apiKey,
       baseUrl: c.baseUrl,
       provider: c.provider,
+      cloudflare: c.cloudflare,
       bulkModel: c.bulkModel,
       frontierModel: c.frontierModel,
       fallbackModel: c.fallbackModel,
@@ -436,7 +437,7 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
         orderBy: { extractedAt: 'asc' },
         select: {
           rawDocument: {
-            select: { body: true, url: true, source: { select: { name: true } } },
+            select: { body: true, url: true, publisherName: true, contentStatus: true, source: { select: { name: true } } },
           },
         },
       },
@@ -465,8 +466,11 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
   assertConfigured();
 
   const primary = row.sources?.[0]?.rawDocument;
+  if (primary?.contentStatus === 'snippet_only') {
+    throw new AppError(422, 'Full article text is unavailable for this story; choose another source or add verified source text', undefined, 'SOURCE_FULL_TEXT_UNAVAILABLE');
+  }
   const sourceBody = typeof primary?.body === 'string' ? primary.body : '';
-  const sourceName = primary?.source?.name ?? null;
+  const sourceName = primary?.publisherName || primary?.source?.name || null;
 
   const client = llm || getLlm();
   const model = modelName(client, 'frontier');
@@ -765,7 +769,7 @@ async function queryCandidates({ now, restrictToEventIds }) {
       sources: {
         orderBy: { extractedAt: 'asc' },
         take: 1,
-        select: { rawDocument: { select: { source: { select: { name: true } } } } },
+        select: { rawDocument: { select: { publisherName: true, source: { select: { name: true } } } } },
       },
     },
   });
@@ -774,7 +778,7 @@ async function queryCandidates({ now, restrictToEventIds }) {
     id: e.id,
     title: e.title,
     summary: String(e.summary ?? '').slice(0, RECOMMEND_SUMMARY_CHARS),
-    sourceName: e.sources?.[0]?.rawDocument?.source?.name ?? null,
+    sourceName: e.sources?.[0]?.rawDocument?.publisherName || e.sources?.[0]?.rawDocument?.source?.name || null,
     cyberRegion: e.cyberRegion ?? null,
   }));
 }

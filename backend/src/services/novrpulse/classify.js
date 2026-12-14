@@ -38,7 +38,9 @@ function getLlm() {
       apiKey: c.apiKey,
       baseUrl: c.baseUrl,
       provider: c.provider,
-      bulkModel: c.bulkModel,
+      cloudflare: c.cloudflare,
+      bulkModel: c.classifyModel,
+      disableThinking: c.classifyModel === 'nvidia/nemotron-3.5-lightning-30b-a3b',
       frontierModel: c.frontierModel,
       fallbackModel: c.fallbackModel,
       fallbackBaseUrl: c.fallbackBaseUrl,
@@ -73,13 +75,9 @@ export const CLASSIFY_PROMPT_VERSION = 'classify@1.1.0';
 /**
  * The tier used for the classification call.
  *
- * NOTE (2026-11-26 live finding): config maps `frontierModel` to the same
- * `nvidia/nemotron-3.5-bolt-e4b` as `bulk`, so "frontier" is not a stronger
- * model here — and that model returns PROSE (non-JSON) on the stricter prompt
- * -> every batch failed and classification wiped out. The tier is therefore
- * `bulk` (same underlying model, but callers use the bulk settings and the
- * JSON contract the model historically honoured). If a genuine frontier model
- * is configured later (NP_FRONTIER_MODEL), switch back and re-verify JSON.
+ * The classifier has its own model setting, NP_CLASSIFY_MODEL. The local client
+ * maps its bulk tier to that model, leaving the edition recommender's bulk
+ * model and the frontier drafting model unchanged.
  */
 export const CLASSIFY_TIER = 'bulk';
 
@@ -224,7 +222,7 @@ export async function findUnclassified({ limit = CLASSIFY_MAX_EVENTS, regionBack
         take: 1,
         select: {
           rawDocument: {
-            select: { body: true, source: { select: { name: true } } },
+            select: { body: true, publisherName: true, source: { select: { name: true } } },
           },
         },
       },
@@ -239,7 +237,7 @@ export async function findUnclassified({ limit = CLASSIFY_MAX_EVENTS, regionBack
       title: e.title,
       summary: String(e.summary ?? '').slice(0, CLASSIFY_SUMMARY_CHARS),
       bodyExcerpt: body.replace(/\s+/g, ' ').trim().slice(0, CLASSIFY_BODY_CHARS),
-      sourceName: raw?.source?.name ?? null,
+      sourceName: raw?.publisherName || raw?.source?.name || null,
     };
   });
 }

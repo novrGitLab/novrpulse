@@ -63,6 +63,11 @@ const completeOnce = (llm, schema = { type: 'object' }) =>
   llm.complete({ tier: 'bulk', system: 's', prompt: 'p', schema });
 
 describe('llm: jsonMode capability', () => {
+  test('can disable reasoning for a fast classification model', async () => {
+    const llm = createLlm(baseConfig({ disableThinking: true }));
+    await completeOnce(llm);
+    assert.deepEqual(requests[0].chat_template_kwargs, { enable_thinking: false });
+  });
   test('sends response_format json_object by default', async () => {
     const llm = createLlm(baseConfig());
     await completeOnce(llm);
@@ -95,6 +100,16 @@ describe('llm: reasoningContentAsText capability', () => {
 });
 
 describe('llm: single-model-string fallback', () => {
+  test('retries a malformed model response and accepts a later valid response', async () => {
+    const llm = createLlm(baseConfig({ maxAttempts: 2 }));
+    behaviours = [
+      { ok: true, response: { choices: [{ message: { content: 'not JSON' } }] } },
+      { ok: true, response: JSON_OK },
+    ];
+    assert.deepEqual(await completeOnce(llm), { ok: true });
+    assert.equal(requests.length, 2);
+  });
+
   test('falls back to the fallback model after primary exhaustion', async () => {
     const llm = createLlm(baseConfig({ maxAttempts: 1, fallbackModel: 'backup' }));
     behaviours = [

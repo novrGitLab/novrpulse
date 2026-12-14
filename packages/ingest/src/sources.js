@@ -50,7 +50,7 @@ import { parsers } from './parse/index.js';
  * Bravery entries share the fixed Web Search endpoint (the query lives in
  * `request.query.q`, never in the URL) and the same JSON map. The four
  * NewsCatcher entries keep the pre-existing `results`/`published_at` map.
- * Both are `noFullText` (snippets only; result pages are never fetched).
+ * NewsCatcher is snippet-only. Brave can enrich publisher pages when requested.
  *
  * Credentials: a Brave request is authenticated by the COLLECTOR's own
  * `BRAVE_SEARCH_API_KEY` environment secret, injected by the transport at the
@@ -111,6 +111,7 @@ function braveMap() {
       link: 'url',
       publishedAt: 'page_age',
       content: 'description',
+      publisherName: 'profile.name',
     },
   };
 }
@@ -184,8 +185,8 @@ function braveEntry(query) {
     owner: 'operator',
     enabled: true,
     status: 'verified',
-    noFullText: true,
-    note: 'Brave Web Search discovery via the standard JSON path. `page_age` is a page-published OR page-modified date, not necessarily the original publication time. Snippets only; result pages are never fetched. Authenticated by the collector server-side BRAVE_SEARCH_API_KEY environment secret; no provider credential is attached.',
+    noFullText: false,
+    note: 'Brave Web Search discovery via the standard JSON path. `page_age` is a page-published OR page-modified date, not necessarily the original publication time. Publisher pages are fetched through the guarded shared extractor when full text is requested; failed extraction retains the snippet. Authenticated by the collector server-side BRAVE_SEARCH_API_KEY environment secret; no provider credential is attached.',
   };
 }
 

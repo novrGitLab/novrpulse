@@ -48,7 +48,8 @@ async function findRawByHash(contentHash) {
 
 async function createRaw(sourceId, item) {
   return prisma.npRawDocument.create({
-    data: { sourceId, contentHash: item.contentHash, url: item.link, contentType: 'text/html', body: item.content ?? null },
+    data: { sourceId, contentHash: item.contentHash, url: item.link, contentType: 'text/html', body: item.content ?? null,
+      publisherName: item.publisherName ?? null, contentStatus: item.contentStatus ?? null },
   });
 }
 
@@ -131,11 +132,13 @@ async function storeBatch(items) {
   const urls = list.map((i) => i.link).filter(Boolean);
 
   const [existingRaw, existingEvents] = await Promise.all([
-    prisma.npRawDocument.findMany({ where: { contentHash: { in: hashes } }, select: { contentHash: true } }),
+    prisma.npRawDocument.findMany({ where: { contentHash: { in: hashes } }, select: { id: true, contentHash: true, publisherName: true, contentStatus: true } }),
     prisma.npEvent.findMany({ where: { canonicalUrl: { in: urls } }, select: { id: true, canonicalUrl: true } }),
   ]);
 
   const seenHashes = new Set(existingRaw.map((r) => r.contentHash));
+  const rawByHash = new Map(existingRaw.map((r) => [r.contentHash, r]));
+  const refreshed = new Set();
   const eventByUrl = new Map(existingEvents.map((e) => [e.canonicalUrl, e.id]));
 
   let stored = 0;
@@ -145,7 +148,22 @@ async function storeBatch(items) {
   await prisma.$transaction(
     async (tx) => {
       for (const item of list) {
-        if (!item.contentHash || !item.link || seenHashes.has(item.contentHash)) {
+        if (item.contentHash && seenHashes.has(item.contentHash)) {
+          const old = rawByHash.get(item.contentHash);
+          if (old && !refreshed.has(item.contentHash)) {
+            const data = {};
+            if (item.publisherName && item.publisherName !== old.publisherName) data.publisherName = item.publisherName;
+            if (item.contentStatus === 'full_text' && old.contentStatus !== 'full_text') {
+              data.body = item.content;
+              data.contentStatus = 'full_text';
+            }
+            if (Object.keys(data).length) await tx.npRawDocument.update({ where: { id: old.id }, data });
+            refreshed.add(item.contentHash);
+          }
+          skipped += 1;
+          continue;
+        }
+        if (!item.contentHash || !item.link) {
           skipped += 1;
           continue;
         }
@@ -158,6 +176,8 @@ async function storeBatch(items) {
             url: item.link,
             contentType: 'text/html',
             body: item.content ?? null,
+            publisherName: item.publisherName ?? null,
+            contentStatus: item.contentStatus ?? null,
           },
         });
 
