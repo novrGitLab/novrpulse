@@ -169,6 +169,7 @@ function makeStore(seed) {
           rawDocument: {
             source: { name: s.rawDocument?.source?.name ?? null },
             body: s.rawDocument?.body ?? null,
+            publisherName: s.rawDocument?.publisherName ?? null,
           },
         })),
         publishItems: shapePublishItems(r.publishItems),
