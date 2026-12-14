@@ -9,6 +9,10 @@ import {
   escapeHtml,
   parseComposedBody,
   buildStory,
+  buildTeaser,
+  isManualProvenance,
+  manualBodyText,
+  manualTextHtml,
   groupStories,
   renderBriefingPreview,
   formatBriefingDate,
@@ -326,6 +330,262 @@ describe('briefing preview: parsing', () => {
       assert.equal(linked.sourceUrl, url);
       assert.equal(linked.body, 'Brief\n\nEdited copy.');
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2b. REGRESSION (2026-12-14): manually typed pieces are NOT truncated.
+//
+// A manual piece is identified by its explicit provenance tag
+// (`templateVersion: 'manual@2.0.0'`) — never by the absence of an event — and
+// the edition body renders the editor's FULL text (all paragraphs, uppercase
+// headings and line breaks), escaped. Generated pieces keep the short teaser.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const MANUAL = 'manual@2.0.0';
+
+/** Render one story through the real edition path and return the HTML. */
+function renderOne(story) {
+  return renderBriefingPreview({
+    date: '19 November 2026',
+    preheader: '',
+    groups: new Map([[story.functionId, [story]]]),
+    unsubscribeUrl: '{{unsubscribeUrl}}',
+  });
+}
+
+/** The edition body for one pillar, built from a real composed-body publish item. */
+function renderComposedOne({ functionId, body, templateVersion, event = null }) {
+  return renderBriefingPreview({
+    date: '19 November 2026',
+    preheader: '',
+    groups: groupStories([
+      { functionId, items: [{ position: 0, publishItem: { functionId, body, templateVersion, event } }] },
+    ]),
+    unsubscribeUrl: '{{unsubscribeUrl}}',
+  });
+}
+
+describe('briefing preview: manual pieces are never truncated', () => {
+  test('isManualProvenance keys on the explicit manual@ tag only', () => {
+    assert.equal(isManualProvenance(MANUAL), true);
+    assert.equal(isManualProvenance('manual@1.0.0'), true);
+    assert.equal(isManualProvenance(' canvas@1.0.0 '), false);
+    assert.equal(isManualProvenance(undefined), false);
+    assert.equal(isManualProvenance(''), false);
+  });
+
+  test('manualBodyText removes the headline once and preserves paragraphs and line breaks', () => {
+    const copy = 'Our headline\n\nFIRST HEADING\nLine one\nLine two\n\nSecond paragraph.';
+    const text = manualBodyText(copy, 'Our headline');
+    assert.equal(text, 'FIRST HEADING\nLine one\nLine two\n\nSecond paragraph.');
+    // A headline that came from the event (not the text) strips nothing.
+    assert.equal(manualBodyText('body only\n\nmore', 'Event title'), 'body only\n\nmore');
+  });
+
+  test('manualBodyText matches a whitespace-normalised headline (repeated spaces/tabs)', () => {
+    // The headline line carries repeated spaces and a tab; parseComposedBody
+    // collapses it to "Our headline", so the removal must match that form.
+    assert.equal(
+      manualBodyText('Our    headline\t\n\nFirst paragraph.\n\nSecond paragraph.', 'Our headline'),
+      'First paragraph.\n\nSecond paragraph.',
+    );
+    // Leading blank lines are skipped before the headline match.
+    assert.equal(
+      manualBodyText('\n\n  \nOur headline\n\nOnly paragraph.', 'Our headline'),
+      'Only paragraph.',
+    );
+  });
+
+  test('manualBodyText removes the prepended headline ONCE, unconditionally', () => {
+    // The composer always prepends the headline, so the first matching line is
+    // ALWAYS the prepended one and is removed — the display heading shows it.
+    assert.equal(manualBodyText('H\n\nH\nline', 'H'), 'H\nline');
+    assert.equal(manualBodyText('H x\n\nH x\n\nMore prose.', 'H x'), 'H x\n\nMore prose.');
+    // A headline-and-nothing-else piece leaves no body.
+    assert.equal(manualBodyText('Only line', 'Only line'), '');
+    // Headline repeated AFTER the prose is the editor's own copy (removed once).
+    assert.equal(manualBodyText('Headline\n\nBody line.\n\nHeadline', 'Headline'), 'Body line.\n\nHeadline');
+  });
+
+  test('manualTextHtml escapes every character and keeps paragraphs + <br> breaks', () => {
+    const html = manualTextHtml('Para one\nline two\n\n  \nPara <script> & "two"');
+    assert.equal(
+      html,
+      'Para one<br>line two<br><br>Para &lt;script&gt; &amp; &quot;two&quot;',
+    );
+    assert.ok(!html.includes('<script>'), 'no raw markup survives');
+    assert.equal(manualTextHtml(''), '');
+  });
+
+  test('a LONG final sentence is rendered in full (regression: the truncation report)', () => {
+    const longFinal =
+      'This final sentence is deliberately far longer than the two-hundred-and-forty character teaser budget so that any teaser-based render would cut it off mid-word without any ellipsis telling the reader that something is missing from the edition body they are about to receive in this email.';
+    assert.ok(longFinal.length > 240, 'the sentence exceeds the teaser budget');
+    const body = `Manual headline\n\nFIRST\nA short opener.\n\n${longFinal}`;
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    assert.ok(html.includes(escapeHtml(longFinal)), 'the entire final sentence is present');
+    assert.ok(!html.includes(longFinal.slice(0, 240).trimEnd() + '…'), 'no teaser ellipsis truncation');
+    assert.ok(html.includes('A short opener.'), 'the earlier paragraph is present');
+  });
+
+  test('MULTIPLE paragraphs all render, in order', () => {
+    const body = [
+      'Manual headline',
+      '',
+      'FIRST HEADING',
+      'First paragraph text.',
+      '',
+      'SECOND HEADING',
+      'Second paragraph text.',
+      '',
+      'Third closing paragraph.',
+    ].join('\n');
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    const i1 = html.indexOf('First paragraph text.');
+    const i2 = html.indexOf('Second paragraph text.');
+    const i3 = html.indexOf('Third closing paragraph.');
+    assert.ok(i1 >= 0 && i2 >= 0 && i3 >= 0, 'every paragraph is rendered');
+    assert.ok(i1 < i2 && i2 < i3, 'paragraphs keep their order');
+  });
+
+  test('UPPERCASE headings typed by the editor are preserved verbatim', () => {
+    const body = 'Manual headline\n\nWHY IT MATTERS\nBecause it does.\n\nWHAT TO DO\nAct now.';
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    assert.ok(html.includes('WHY IT MATTERS'), 'the first uppercase heading is kept');
+    assert.ok(html.includes('WHAT TO DO'), 'the second uppercase heading is kept');
+    assert.ok(html.includes('Because it does.'));
+    assert.ok(html.includes('Act now.'));
+  });
+
+  test('REAL RENDER: repeated spaces/tabs and leading blanks do not duplicate the headline', () => {
+    const body = '\n\n  \nManual   spaced\theadline\n\nFirst paragraph.\n\nSecond paragraph.';
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    assert.equal(html.split('Manual spaced headline').length - 1, 1, 'the headline title appears exactly once');
+    assert.ok(html.includes('First paragraph.'), 'the first paragraph survives');
+    assert.ok(html.includes('Second paragraph.'), 'the second paragraph survives');
+    assert.ok(!html.includes('Manual   spaced\theadline'), 'the raw headline line is not left in the body');
+  });
+
+  test('typed HTML is escaped (no injection) while the full text survives', () => {
+    const body =
+      'Manual headline\n\n<img src=x onerror=alert(1)>\nA & B <b>bold</b>.\n\n<script>alert(2)</script>';
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    assert.ok(!html.includes('<img src=x'), 'no raw image tag');
+    assert.ok(!html.includes('<script>alert(2)</script>'), 'no raw script tag');
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'the tag is shown escaped');
+    assert.ok(html.includes('A &amp; B &lt;b&gt;bold&lt;/b&gt;.'), 'text is escaped');
+    assert.ok(html.includes('&lt;script&gt;alert(2)&lt;/script&gt;'), 'script is shown escaped');
+  });
+
+  test('headline is rendered ONCE and a trailing Reference line is not duplicated', () => {
+    const url = 'https://pulse.cybernovr.com/news/manual-ref';
+    const body = `Unique manual headline\n\nFirst paragraph.\n\nSecond paragraph.\n\nReference: ${url}`;
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    const occurrences = html.split('Unique manual headline').length - 1;
+    assert.equal(occurrences, 1, 'the headline appears exactly once');
+    assert.ok(!html.includes('Reference:'), 'the Reference label never reaches the body');
+    assert.equal(html.split(url).length - 1, 1, 'the reference URL appears once (as the link)');
+    const story = buildStory({ publishItem: { functionId: 6, body, templateVersion: MANUAL } });
+    assert.equal(story.publisherUrl, url, 'the reference becomes the source link');
+    assert.ok(!story.manualText.includes(url), 'the reference line is stripped from the text');
+    assert.ok(!story.manualText.includes('Reference:'), 'no Reference label survives');
+  });
+
+  test('a manual piece WITH a backing event still renders in full and keeps both links', () => {
+    const event = {
+      id: 'evt-manual',
+      title: 'Event headline',
+      canonicalUrl: 'https://publisher.example/manual',
+      sources: [{ rawDocument: { source: { name: 'Techpoint' } } }],
+    };
+    const body = 'Manual with event\n\nFIRST\nFull first paragraph.\n\n' + 'A long trailing paragraph. '.repeat(20).trim();
+    const story = buildStory(
+      { position: 0, publishItem: { functionId: 7, body, templateVersion: MANUAL, event } },
+    );
+    assert.equal(story.manual, true, 'provenance wins over a linked event (manual, not "no event")');
+    const html = renderComposedOne({ functionId: 7, body, templateVersion: MANUAL, event });
+    assert.ok(html.includes('Full first paragraph.'), 'the full copy is rendered');
+    assert.ok(html.includes('A long trailing paragraph.'), 'the full trailing text is rendered');
+    assert.ok(html.includes('FIRST'), 'the uppercase heading is rendered');
+    assert.ok(html.includes('Read the full story on NovrPulse'), 'our article link is kept');
+    assert.ok(html.includes('https://publisher.example/manual'), 'the publisher link is kept');
+  });
+
+  test('REAL TEMPLATE: one display headline + exactly the occurrences typed in the body', () => {
+    // Headline typed once as the display heading and repeated once in the body:
+    // the edition must show it exactly TWICE (1 display + 1 typed), not three.
+    const body = 'Shared headline\n\nShared headline\n\nBody prose.';
+    const html = renderComposedOne({ functionId: 6, body, templateVersion: MANUAL });
+    assert.equal(html.split('Shared headline').length - 1, 2, 'display heading + the one typed occurrence');
+
+    // Headline typed once, never repeated in the body: exactly ONE occurrence.
+    const onceHtml = renderComposedOne({ functionId: 6, body: 'Unique headline\n\nProse.', templateVersion: MANUAL });
+    assert.equal(onceHtml.split('Unique headline').length - 1, 1, 'the heading is not duplicated in the body');
+  });
+
+  test('a manual piece WITHOUT an event renders in full and is attributed to NovrPulse', () => {
+    const story = buildStory({ publishItem: { functionId: 6, body: 'Manual only\n\nOne.\n\nTwo.', templateVersion: MANUAL } });
+    assert.equal(story.manual, true);
+    assert.equal(story.source, 'NovrPulse');
+    assert.equal(story.sourceUrl, '');
+    const html = renderOne(story);
+    assert.ok(html.includes('One.') && html.includes('Two.'), 'both paragraphs render');
+  });
+
+  test('a GENERATED piece with no event keeps the short teaser (unchanged)', () => {
+    const longThird = 'Third sentence that must never appear in the email body.';
+    const body = `Generated headline\n\nWHAT HAPPENED\nFirst sentence. Second sentence. ${longThird}`;
+    // No templateVersion at all — the pre-existing generated/no-event shape.
+    const story = buildStory({ publishItem: { functionId: 7, body, event: null } });
+    assert.equal(story.manual, false, 'absence of an event is NOT manual provenance');
+    assert.equal(story.teaser, buildTeaser('First sentence. Second sentence. ' + longThird));
+    const html = renderOne(story);
+    assert.ok(html.includes('First sentence.'), 'the teaser is rendered');
+    assert.ok(!html.includes('Third sentence that must never appear'), 'the full body is not in the email');
+  });
+
+  test('a canvas@ generated piece keeps the short teaser even when it IS event-backed', () => {
+    const body = 'Canvas headline\n\nSUMMARY\nFirst sentence. Second sentence. Third sentence hidden.';
+    const story = buildStory({
+      publishItem: {
+        functionId: 8,
+        body,
+        templateVersion: 'canvas@1.0.0',
+        event: { id: 'evt-canvas', title: 'E', canonicalUrl: 'https://p.example/c' },
+      },
+    });
+    assert.equal(story.manual, false);
+    assert.equal(story.manualText, '');
+    const html = renderOne(story);
+    assert.ok(!html.includes('Third sentence hidden'), 'generated copy is still teasered');
+  });
+
+  test('REAL RENDER: a long multi-paragraph fn 5 Events item is identical for manual vs generated', () => {
+    const event = { id: 'evt-5', title: 'Event title', venue: 'Lagos', startsAt: new Date('2026-11-20T00:00:00Z'), canonicalUrl: 'https://ev.example/5' };
+    const body = [
+      'Manual events headline',
+      '',
+      'WHY ATTEND',
+      'A long multi-paragraph focus line for the Events pillar.',
+      '',
+      'SECOND HEADING',
+      'Another paragraph that only a full-text render would surface here.',
+      '',
+      'A third trailing paragraph to make the tease truncation obvious.',
+    ].join('\n');
+    // Only the provenance differs: manual vs generated.
+    const htmlManual = renderComposedOne({ functionId: 5, body, templateVersion: MANUAL, event });
+    const htmlGenerated = renderComposedOne({ functionId: 5, body, templateVersion: 'canvas@1.0.0', event });
+    // The real template renders ONLY {{editionSections}}, so this is the actual
+    // email path: fn 5 must be byte-identical regardless of provenance.
+    assert.equal(htmlManual, htmlGenerated, 'fn 5 output is identical for manual and generated');
+    assert.ok(htmlManual.includes('Events'), 'the Events edition block renders');
+    // The edition body uses the fn 5 TEASER (not the manual full text, not <br>).
+    assert.ok(htmlManual.includes('A long multi-paragraph focus line for the Events pillar.'), 'the teaser lead renders');
+    assert.ok(!htmlManual.includes('A third trailing paragraph to make the tease truncation obvious.'),
+      'the tail beyond the teaser is not rendered (teaser path)');
+    assert.ok(!htmlManual.includes('<br>'), 'Events never takes the manual <br> paragraph path');
   });
 });
 
