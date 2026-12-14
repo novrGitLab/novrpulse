@@ -1096,9 +1096,11 @@ describe('pulse API: excerpt fallback', () => {
     assert.ok(!('body' in first), 'body key must never be on the card');
     assert.ok(!JSON.stringify(first).includes(long), 'the full body must not be serialized');
     assert.ok(first.excerpt.length < long.length);
-    // The query only ever selects the raw document body (never the whole row).
+    // The query selects only fields needed for the excerpt and attribution.
     assert.deepEqual(store.calls.findMany[0].select.sources.select.rawDocument.select, {
       body: true,
+      publisherName: true,
+      contentStatus: true,
       source: { select: { name: true } },
     });
   });
