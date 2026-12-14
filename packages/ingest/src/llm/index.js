@@ -18,11 +18,12 @@ import { assertFetchable, FetchError } from '../fetch/index.js';
  */
 
 export class LlmError extends Error {
-  constructor(message, { status, raw } = {}) {
+  constructor(message, { status, raw, retryableOutput = false } = {}) {
     super(message);
     this.name = 'LlmError';
     this.status = status;
     this.raw = raw;
+    this.retryableOutput = retryableOutput;
   }
 }
 
@@ -227,10 +228,10 @@ export function createLlm(config) {
     try {
       parsed = JSON.parse(extractJson(text));
     } catch {
-      throw new LlmError('LLM returned non-JSON output', { raw: text });
+      throw new LlmError('LLM returned non-JSON output', { raw: text, retryableOutput: true });
     }
     const { ok, errors } = validateSchema(parsed, schema);
-    if (!ok) throw new LlmError(`LLM output failed schema: ${errors.join('; ')}`, { raw: text });
+    if (!ok) throw new LlmError(`LLM output failed schema: ${errors.join('; ')}`, { raw: text, retryableOutput: true });
     logRecord({
       model,
       tier,
@@ -269,8 +270,8 @@ export function createLlm(config) {
         const retryable =
           err instanceof LlmError &&
           !err.configError &&
-          (err.status === undefined || err.status === 429 || err.status >= 500);
-        if (!retryable) break; // definitive failure (400, non-JSON, schema): no retry, no fallback
+          (err.retryableOutput || err.status === undefined || err.status === 429 || err.status >= 500);
+        if (!retryable) break; // definitive provider failures (such as 400) do not retry
         if (attempt >= maxAttempts) {
           exhaustedRetryable = true;
           break;
