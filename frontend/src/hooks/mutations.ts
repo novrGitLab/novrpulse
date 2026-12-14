@@ -311,7 +311,16 @@ export function useReviewPulseEvent() {
 export function useRunPulseCollection() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api('/pulse/collect/run', { method: 'POST' }),
+    mutationFn: async () => {
+      const started = await api('/pulse/collect/pass', {method:'POST'});
+      for(let poll=0;poll<300;poll++){
+        const pass=await api('/pulse/collect/pass/'+encodeURIComponent(started.id));
+        if(pass.status==='completed')return pass.result;
+        if(pass.status==='failed')throw new Error(pass.error||'Collection pass failed.');
+        await new Promise(resolve=>setTimeout(resolve,2000));
+      }
+      throw new Error('The pass is still running. Check recent results before starting another.');
+    },
     onSuccess: () => invalidatePulse(qc),
   });
 }

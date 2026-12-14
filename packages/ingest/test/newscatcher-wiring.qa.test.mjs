@@ -215,13 +215,13 @@ describe('QA newscatcher: jsonMap end-to-end via the pipeline', () => {
   });
 });
 
-// ── 4. Enabled set is frozen at 23 and the 7 press sources are off ────────────
+// ── 4. Enabled set is frozen at 23 and the press sources are off ─────────────
 
 describe('QA newscatcher: enabled set and press-source gating', () => {
   const enabledIds = () => enabledCollectorSources().map((s) => s.id);
 
-  test('the enabled set is exactly 23', () => {
-    assert.equal(enabledCollectorSources().length, 23);
+  test('the enabled set is exactly 34 (all search entries enabled as JSON sources)', () => {
+    assert.equal(enabledCollectorSources().length, 34);
   });
 
   test('newscatcher-ng-cyber is enabled and dispatchable with a feedUrl', () => {

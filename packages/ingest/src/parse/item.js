@@ -46,7 +46,12 @@ export function parseDate(raw) {
   if (!raw) return null;
   const value = stripHtml(raw);
   if (!value) return null;
-  const t = Date.parse(value);
+  // A zone-less ISO datetime (e.g. Brave `page_age` "2026-12-10T08:00:00") is
+  // UTC by convention; Date.parse would read it as LOCAL time, making the result
+  // machine-dependent. Pin it to UTC. Values that already carry Z/offset are
+  // left untouched, so RSS dates are unchanged.
+  const zoneLess = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value.replace(' ', 'T')}Z` : value;
+  const t = Date.parse(zoneLess);
   return Number.isNaN(t) ? null : new Date(t).toISOString();
 }
 

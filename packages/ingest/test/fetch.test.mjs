@@ -1,7 +1,7 @@
-import { test, describe, afterEach } from 'node:test';
+﻿import { test, describe, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { fetchText, FetchError, isBlockedAddress, assertFetchable } from '../src/fetch/index.js';
+import { fetchText, FetchError, isBlockedAddress, assertFetchable, isBraveSearchEndpoint } from '../src/fetch/index.js';
 
 describe('fetch: SSRF guards', () => {
   test('blocks private, loopback, link-local and metadata IPv4 ranges', () => {
@@ -32,10 +32,18 @@ describe('fetch: SSRF guards', () => {
 });
 
 // fetchText uses the global fetch; stub it, and bypass DNS by using a literal
-// public IP so assertFetchable passes without network.
+// public IP so assertFetchable passes without network. The fixed Brave endpoint
+// now dispatches the collector-owned env key, so a SYNTHETIC test key is set for
+// the whole file and restored afterwards (no real key is ever read).
 const realFetch = globalThis.fetch;
+const savedBraveEnv = process.env.BRAVE_SEARCH_API_KEY;
+process.env.BRAVE_SEARCH_API_KEY = 'pulse-test-synthetic-brave-key';
 afterEach(() => {
   globalThis.fetch = realFetch;
+});
+after(() => {
+  if (savedBraveEnv === undefined) delete process.env.BRAVE_SEARCH_API_KEY;
+  else process.env.BRAVE_SEARCH_API_KEY = savedBraveEnv;
 });
 
 function streamedResponse(bytes, { contentLength } = {}) {
@@ -234,4 +242,76 @@ describe('fetch: credential headers do not cross origins', () => {
     // Defaults are still sent to the cross-origin hop (UA/Accept, no credential).
     assert.ok(seen[1].ua, 'default User-Agent must still be sent cross-origin');
   });
+});
+
+describe('fetch: fixed providers are zero-hop, serial paced and origin-scoped', () => {
+  test('a fixed provider 302 is refused with ZERO second requests (URL identity)', async () => {
+    let calls = 0;
+    globalThis.fetch = async () => { calls += 1; return redirectResponse(302, 'https://api.search.brave.com/res/v1/elsewhere'); };
+    await assert.rejects(
+      () => fetchText('https://api.search.brave.com/res/v1/web/search?q=a', { allowPrivate: true, maxRedirects: 3 }),
+      (e) => e instanceof FetchError && e.code === 'EREDIRECT',
+    );
+    assert.equal(calls, 1, 'never follows even a same-origin path move');
+  });
+
+  test('an https->http downgrade on the SAME host does not forward credential headers', async () => {
+    const seen = [];
+    globalThis.fetch = async (u, init) => {
+      const url = String(u);
+      seen.push({ url, key: init.headers['x-api-key'] ?? null });
+      if (url === 'https://8.8.8.8/search') return redirectResponse(302, 'http://8.8.8.8/results');
+      if (url === 'http://8.8.8.8/results') return okResponse('body');
+      throw new Error(`unexpected fetch of ${url}`);
+    };
+    await fetchText('https://8.8.8.8/search', { maxAttempts: 1, headers: { 'x-api-key': 'SECRET-KEY' } });
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].key, 'SECRET-KEY', 'the original https origin receives the key');
+    assert.equal(seen[1].key, null, 'the plaintext downgrade must NOT receive x-api-key');
+  });
+
+  test('provider attempts are serialized >=1.1s apart with a real clock', async () => {
+    const starts = [];
+    globalThis.fetch = async () => {
+      starts.push(Date.now());
+      return okResponse('{"web":{"results":[]}}');
+    };
+    const urls = Array.from({ length: 3 }, (_, i) => `https://api.search.brave.com/res/v1/web/search?q=${i}`);
+    await Promise.all(urls.map((u) => fetchText(u, { allowPrivate: true, maxAttempts: 1 })));
+    assert.equal(starts.length, 3);
+    const sorted = starts.slice().sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) assert.ok(sorted[i] - sorted[i - 1] >= 1000, `gap ${sorted[i] - sorted[i - 1]}ms`);
+  });
+
+  test('the Brave endpoint dispatches the env key, strips a caller token, and fails closed without it', async () => {
+    const BRAVE = 'https://api.search.brave.com/res/v1/web/search';
+    assert.equal(isBraveSearchEndpoint(`${BRAVE}?q=x`), true, 'the shared predicate recognises Brave');
+    assert.equal(isBraveSearchEndpoint('https://api.search.brave.com/res/v1/suggest/search'), false);
+
+    // Env key wins; a caller token is removed so exactly one header is sent.
+    const seen = [];
+    globalThis.fetch = async (_u, init) => {
+      seen.push(init.headers);
+      return okResponse('{"web":{"results":[]}}');
+    };
+    await fetchText(`${BRAVE}?q=a`, { allowPrivate: true, maxAttempts: 1, headers: { 'X-Subscription-Token': 'caller-forged' } });
+    assert.equal(seen[0]['X-Subscription-Token'], 'pulse-test-synthetic-brave-key', 'the env key is injected');
+    assert.equal(Object.keys(seen[0]).filter((k) => k.toLowerCase() === 'x-subscription-token').length, 1, 'exactly one token header');
+
+    // Absent/BLANK/MALFORMED env: fails closed BEFORE any dispatch (static, no echo).
+    const previous = process.env.BRAVE_SEARCH_API_KEY;
+    for (const value of [undefined, '', '   ', 'bad key with space']) {
+      if (value === undefined) delete process.env.BRAVE_SEARCH_API_KEY; else process.env.BRAVE_SEARCH_API_KEY = value;
+      let calls = 0;
+      globalThis.fetch = async () => { calls += 1; return okResponse('{}'); };
+      let caught;
+      try { await fetchText(`${BRAVE}?q=b`, { allowPrivate: true, maxAttempts: 1 }); } catch (err) { caught = err; }
+      assert.ok(caught && caught.code === 'EBRAVEKEY', `${JSON.stringify(value)} must fail closed`);
+      assert.match(caught.message, /BRAVE_SEARCH_API_KEY/);
+      assert.ok(!caught.message.includes('bad key with space'), 'never echoes the value');
+      assert.equal(calls, 0, 'zero dispatches without a valid key');
+    }
+    process.env.BRAVE_SEARCH_API_KEY = previous;
+  });
+
 });
