@@ -166,15 +166,12 @@ export const config = {
       provider: process.env.NP_LLM_PROVIDER || 'nvidia-nim',
 
       // Cheap/fast tier: bulk tagging, entity extraction, classification.
-      // Verified working on the NIM key 2026-11-09 (clean JSON via response_format).
-      bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-bolt-e4b',
+      // Basic JSON smoke-verified 2026-12-14; not the full pipeline proven.
+      bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 
-      // Frontier tier: summaries, and F8 CyberIntel analysis. Defaults to the
-      // same model until a verified larger one is chosen: most other NIM slugs
-      // returned 410 (retired) or 404 (not entitled) on the current key, and
-      // `nemotron-3.5-lightning` is a REASONING model whose text lands in
-      // `reasoning_content`, not `content` — unusable for JSON extraction.
-      frontierModel: process.env.NP_FRONTIER_MODEL || 'nvidia/nemotron-3.5-bolt-e4b',
+      // Frontier tier: summaries, and F8 CyberIntel analysis. Same model;
+      // basic JSON smoke-verified 2026-12-14, not the full pipeline proven.
+      frontierModel: process.env.NP_FRONTIER_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 
       // Optional single fallback: on primary retry exhaustion the client makes
       // ONE attempt against this model (same credentials unless overridden).
