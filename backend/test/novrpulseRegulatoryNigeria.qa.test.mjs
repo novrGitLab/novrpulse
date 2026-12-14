@@ -43,8 +43,31 @@ function makeStore(seed = {}) {
   let itemSeq = 0;
   let ajSeq = 0;
 
+  // Does one publish item satisfy a Prisma publish-item `where`? Null constraints
+  // match a missing column (undefined ~ NULL) and `createdAt:{gte}` is the 24h
+  // "in play" cutoff. Shared by the relation predicates and select shaping.
+  function matchesPublishItem(p, where = {}) {
+    return Object.entries(where).every(([k, v]) => {
+      if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
+        if ('gte' in v) return p[k] instanceof Date && p[k].getTime() >= new Date(v.gte).getTime();
+        if ('in' in v) return v.in.includes(p[k]);
+        if ('not' in v) return p[k] !== v.not;
+      }
+      if (v === null) return p[k] === null || p[k] === undefined;
+      return p[k] === v;
+    });
+  }
+
+  // `eq` evaluates a Prisma-style WHERE, including the relation filter the
+  // recommender pushes into SQL (`publishItems: { none | some: {...} }`), so the
+  // 24h in-play exclusion is modelled faithfully instead of dropping all rows.
   function eq(row, where = {}) {
     return Object.entries(where).every(([k, v]) => {
+      if (k === 'publishItems' && v && typeof v === 'object' && !(v instanceof Date) && !Array.isArray(v)) {
+        const items = row.publishItems ?? [];
+        if ('none' in v) return !items.some((p) => matchesPublishItem(p, v.none));
+        if ('some' in v) return items.some((p) => matchesPublishItem(p, v.some));
+      }
       if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
         if ('not' in v) return row[k] !== v.not;
         if ('in' in v) return v.in.includes(row[k]);
@@ -72,8 +95,23 @@ function makeStore(seed = {}) {
     },
     async findMany({ where = {}, orderBy, take, select } = {}) {
       let rows = events.filter((e) => eq(e, where));
-      if (orderBy?.publishedAt === 'desc') {
-        rows = [...rows].sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
+      // Honour BOTH the legacy single-key and the new array form
+      // [{publishedAt:'desc'},{createdAt:'desc'},{id:'desc'}]. Sorting only; the
+      // assertions are unchanged - this just models Prisma's deterministic order.
+      if (orderBy) {
+        const clauses = Array.isArray(orderBy) ? orderBy : [orderBy];
+        const cmp = (a, b) => {
+          for (const clause of clauses) {
+            const [key, dir] = Object.entries(clause)[0];
+            const av = key === 'publishedAt' || key === 'createdAt' ? (a[key]?.getTime?.() ?? 0) : a[key];
+            const bv = key === 'publishedAt' || key === 'createdAt' ? (b[key]?.getTime?.() ?? 0) : b[key];
+            const order = dir === 'desc' ? -1 : 1;
+            if (av < bv) return -1 * order;
+            if (av > bv) return 1 * order;
+          }
+          return 0;
+        };
+        rows = [...rows].sort(cmp);
       }
       if (typeof take === 'number') rows = rows.slice(0, take);
       const itemWhere = select?.publishItems?.where ?? {

@@ -9,7 +9,7 @@ import { sectionNumber, parseSeedBody } from '../lib/canvasScaffolds';
 import { parseSlots, composeDraftBody } from '../lib/slots';
 import { formatDate } from '../lib/utils';
 import {
-  usePulseEvent, usePulseEvents,
+  usePulseEvent, usePulseEventsAll,
 } from '../hooks/queries';
 import { useBriefings, useCreateBriefing } from '../hooks/briefingQueries';
 import {
@@ -18,6 +18,7 @@ import {
 } from '../hooks/mutations';
 import { StoryPhotos, type StoryPhoto } from '@/components/ui/StoryPhotos';
 import api from '../lib/api';
+import { buildRecommendRequest } from '../lib/editionNewsroom';
 
 /**
  * PULSE — BUILD TODAY'S EDITION (the 3-step AI wizard).
@@ -64,6 +65,50 @@ function confidencePercent(value) {
 function pairKey(eventId, functionId) {
   return `${eventId}|${functionId}`;
 }
+
+// The backend's per-request cap on `restrictToEventIds` (aiDraftController
+// `.max(200)`). A day with more stories than this cannot be passed whole, so we
+// pass the first (newest, SERVER-ordered) 200 and SAY SO. It is the request bound
+// only: the API's own model pool is smaller still (max 40 candidates per call).
+// (`buildRecommendRequest` lives in `lib/editionNewsroom` so it is testable
+// without React.)
+const RESTRICT_TO_EVENT_IDS_MAX = 200;
+
+/**
+ * Filter the server-ordered newsroom (already EVERY page, in the endpoint's own
+ * ordering) to today's Lagos-day, non-dismissed stories, PRESERVING that order.
+ *
+ * Deliberately NO client sort: `GET /pulse/events` orders by
+ * `publishedAt desc, createdAt desc` server-side, and the brief's authoritative
+ * order is the server's. The card DTO carries no `createdAt`, so any client sort
+ * would disagree on ties — filtering only keeps the server's decision for which
+ * story is "newest".
+ */
+function todayLagosStories(items, dayKey) {
+  return items
+    .filter((e) => e && typeof e.id === 'string' && e.publishedAt && lagosDayKey(e.publishedAt) === dayKey)
+    .filter((e) => e.reviewStatus !== 'dismissed');
+}
+
+/**
+ * Human message for a recommendation FAILURE (the request itself failed). The
+ * raw server/provider body is never shown — only these fixed, actionable lines.
+ */
+function recommendationFailureMessage(error) {
+  if (error?.status === 503) return 'AI suggestions are not configured. Choose stories from the news wire.';
+  if (error?.code === 'NON_JSON_RESPONSE') {
+    return 'The server returned an unexpected response while finding suggestions. Try again, or choose stories from the news wire.';
+  }
+  return 'Story suggestions could not be loaded. Try again, or choose stories from the news wire.';
+}
+
+/**
+ * Human message for a per-SECTION failure in an otherwise successful response
+ * (`recommendations[].error === 'AI_PROVIDER_ERROR'`). Kept separate from "no
+ * suggestion for this section today" and from the request-level failure above.
+ */
+const SECTION_AI_PROVIDER_ERROR_MESSAGE =
+  'AI suggestions failed for this section — add a story from the news wire instead.';
 
 // ── Small presentational pieces ───────────────────────────────────────────────
 
@@ -232,9 +277,17 @@ function PickOwnPanel({ functionId, stories, takenIds, onPick, onCancel }) {
  * One section block in step 1: the AI's suggestions for that section, plus a
  * "+ Pick your own" affordance. A section with no suggestions shows the picker
  * only (or nothing but an empty note).
+ *
+ * `aiError` is a fixed code, never a raw message:
+ *   'AI_NOT_CONFIGURED'        — the request failed because AI is not set up.
+ *   'AI_PROVIDER_ERROR'        — THIS section failed while others succeeded.
+ *   'AI_REQUEST_ERROR'         — the whole recommendation request failed.
+ * A provider/request failure is rendered with a safe, actionable line and is
+ * never confused with "no suggestion for this section today".
  */
 function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, ...rowProps }) {
   const [pickOpen, setPickOpen] = useState(false);
+  const providerFailed = aiError === 'AI_PROVIDER_ERROR';
 
   return (
     <section className="border-b border-border pb-5">
@@ -251,8 +304,12 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, ..
         <p className="text-[13px] text-muted-foreground">
           Choose a story for this section.
         </p>
-      ) : aiError ? (
-        <p role="alert" className="text-[13px] text-destructive">{aiError}</p>
+      ) : providerFailed ? (
+        <p role="alert" className="text-[13px] text-destructive">
+          {SECTION_AI_PROVIDER_ERROR_MESSAGE}
+        </p>
+      ) : aiError === 'AI_REQUEST_ERROR' ? (
+        <p className="text-[13px] text-muted-foreground">Choose a story for this section.</p>
       ) : suggestions.length === 0 ? (
         <p className="text-[13px] italic text-muted-foreground">No suggestion for this section today.</p>
       ) : (
@@ -829,57 +886,89 @@ export default function PulseWizard() {
   // uses (`since` expression + `lagosDayKey`), but WITHOUT the user's interactive
   // chip filters (region / threat-intel / search). So this is today's whole
   // newsroom, not the filtered view.
+  //
+  // A busy day spans MULTIPLE pages, so `usePulseEventsAll` loads EVERY page
+  // sequentially with strict validation. The CACHED value may be stale while a
+  // refetch replaces it, so mount runs a CURRENT-build refresh whose COMPLETION
+  // is tracked explicitly (not inferred from `isFetching` in the same render).
   const since = useMemo(() => new Date(`${dayKey}T00:00:00+01:00`).toISOString(), [dayKey]);
   const {
-    data: eventsData,
-    isFetched: eventsFetched,
-    isError: eventsError,
-  } = usePulseEvents({ pageSize: 100, since, isCybersecurity: true });
-  const todayStories = useMemo(() => {
-    const items = eventsData?.items ?? [];
-    return items
-      .filter((e) => e.publishedAt && lagosDayKey(e.publishedAt) === dayKey)
-      .filter((e) => e.reviewStatus !== 'dismissed')
-      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
-  }, [eventsData, dayKey]);
+    refetch: refetchEvents,
+  } = usePulseEventsAll({ since, isCybersecurity: true });
 
-  // The newsroom's today story ids, handed to the recommender so it picks from
-  // today's newsroom first (newsroom-first) — empty when there are no stories
-  // yet, in which case the recommend call is made WITHOUT the param (fallback).
-  const todayNewsroomIds = useMemo(
-    () => todayStories.map((e) => e.id),
-    [todayStories],
-  );
+  // Current-build refresh state. `'refreshing'` until the mount refetch settles;
+  // only `'ready'` (a complete, validated, successful list) may recommend. A
+  // generation counter means a superseded attempt cannot settle this build.
+  const [refreshState, setRefreshState] = useState({ status: 'refreshing', generation: 0, started: false });
+  // A failure of THIS build's refresh (not merely a stale cache error flag).
+  const refreshFailed = refreshState.status === 'failed';
 
-  // ── Step 1 data: one recommend call on open. ────────────────────────────────
+  // The server-ordered today's stories captured for THIS build, plus the subset
+  // notice derived from that same snapshot.
+  const [snapshot, setSnapshot] = useState({ stories: [], truncated: false, storyCount: 0 });
+
+  const [recError, setRecError] = useState(null);
+
+  // Start the current-build refresh (once per setup). Deliberately a SEPARATE
+  // effect from the recommendation: its awaited completion flips `refreshState`,
+  // and the recommendation effect reacts to THAT — so it can never read the
+  // pre-refresh cached ids from the same render closure.
+  //
+  // Only a SETUP may settle the state, and each setup owns the attempt through a
+  // LOCAL `cancelled` flag. Its cleanup invalidates only that attempt; a
+  // StrictMode replay's replacement setup always runs and can complete (no
+  // persistent once-guard that would suppress it and leave 'refreshing' forever).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setRefreshState({ status: 'refreshing', generation: 0, started: false });
+      let result;
+      try {
+        result = await refetchEvents();
+      } catch {
+        result = undefined;
+      }
+      // This setup was cleaned up (unmount or StrictMode replay): it may NOT
+      // settle the build. The replacement setup starts a fresh attempt.
+      if (cancelled) return;
+      if (!result?.isSuccess) {
+        setRefreshState({ status: 'failed', generation: 0, started: false });
+        return;
+      }
+      const stories = todayLagosStories(result.data?.items ?? [], dayKey);
+      const request = buildRecommendRequest(stories.map((e) => e.id), RESTRICT_TO_EVENT_IDS_MAX);
+      setSnapshot({ stories, truncated: request.truncated, storyCount: stories.length });
+      setRefreshState({ status: 'ready', generation: 0, started: false });
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Recommend exactly once per build, and ONLY after THIS build's refresh has
+  // completed (success → restricted ids; failure → explicit fallback pool).
   const recommend = useRecommendEvents();
   const accept = useAcceptJudgement();
   const reject = useRejectJudgement();
   const recommendStarted = useRef(false);
-  const [recError, setRecError] = useState(null);
-
   useEffect(() => {
-    // Wait for today's newsroom list to settle before recommending: the
-    // restriction needs the real ids, and an unresolved list would wrongly
-    // force the fallback. Fire exactly once, after the news query resolves.
-    if (!eventsFetched || recommendStarted.current) return;
+    if (refreshState.status === 'refreshing') return;
+    if (recommendStarted.current) return;
     recommendStarted.current = true;
+    setRefreshState((s) => ({ ...s, started: true }));
+    const request =
+      refreshState.status === 'ready'
+        ? buildRecommendRequest(snapshot.stories.map((e) => e.id), RESTRICT_TO_EVENT_IDS_MAX)
+        : { body: {}, truncated: false };
     (async () => {
       setRecError(null);
       try {
-        // Newsroom-first when today's newsroom has stories; otherwise call with
-        // no restriction so the recommender uses its normal pool (fallback).
-        // If the newsroom query ERRORED, we cannot distinguish "no stories" from
-        // "fetch failed"; still fall back, but the wizard won't claim a newsroom match.
-        await recommend.mutateAsync(
-          todayNewsroomIds.length > 0 ? { restrictToEventIds: todayNewsroomIds } : {},
-        );
+        await recommend.mutateAsync(request.body);
       } catch (e) {
         setRecError(e);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventsFetched, todayNewsroomIds]);
+  }, [refreshState.status, snapshot]);
 
   // The recommend response rows: { id, eventId, eventTitle, rationale, confidence, outcome }.
   const recommendationsBySection = useMemo(() => {
@@ -890,16 +979,30 @@ export default function PulseWizard() {
     return out;
   }, [recommend.data]);
 
+  // Sections the backend reported a provider failure for (`error:
+  // 'AI_PROVIDER_ERROR'`). Rendered as a safe, per-section notice — NEVER the
+  // raw provider body, and distinct from "no suggestion today".
+  const providerFailedSections = useMemo(() => {
+    const set = new Set();
+    for (const rec of recommend.data?.recommendations ?? []) {
+      if (rec.error === 'AI_PROVIDER_ERROR') set.add(rec.functionId);
+    }
+    return set;
+  }, [recommend.data]);
+
   const aiNotConfigured = recError?.status === 503;
 
-  // Which candidate pool the recommender actually used: 'newsroom' = today's
-  // newsroom stories, 'recommendation' = the fallback pool. The UI labels it.
+  // The pool label only claims "today's newsroom" when the restricted call was
+  // the one that ran. A newsroom load failure forces the fallback, so label that
+  // honestly instead of "no eligible newsroom stories today".
   const recSource = recommend.data?.source;
-  const recSourceLabel = recSource === 'newsroom'
-    ? "From today's newsroom"
-    // Global (one candidate pool for all sections), so keep the wording global —
-    // not "for this section".
-    : 'Recommended (fallback — no eligible newsroom stories today)';
+  const recSourceLabel = refreshFailed
+    ? 'Recommended (fallback — today’s newsroom could not be loaded)'
+    : recSource === 'newsroom'
+      ? "From today's newsroom"
+      // Global (one candidate pool for all sections), so keep the wording global —
+      // not "for this section".
+      : 'Recommended (fallback — no eligible newsroom stories today)';
 
   const takenEventIds = useMemo(
     () => new Set(Object.values(picks).map((p) => p.eventId)),
@@ -1148,23 +1251,37 @@ export default function PulseWizard() {
                   Suggestions are unavailable. Choose stories from the news wire.
                 </span>
               )}
-              {eventsError && (
+              {refreshFailed && (
                 <span className="mt-1 block text-warning">
-                  Could not load today&apos;s newsroom — suggestions use the wider pool.
+                  Could not load today&apos;s complete newsroom — suggestions use the wider pool. Reload to try the newsroom again.
                 </span>
               )}
             </p>
 
-            {recSource && (
-              <p className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 text-[12px] font-semibold text-secondary-foreground">
-                {recSource === 'newsroom' ? <Sparkles className="h-3.5 w-3.5" /> : null}
-                {recSourceLabel}
+            {snapshot.truncated && !refreshFailed && (
+              <p className="rounded-md bg-secondary px-4 py-2.5 text-[12.5px] text-secondary-foreground">
+                Today&apos;s newsroom is large: suggestions compare the newest {RESTRICT_TO_EVENT_IDS_MAX} of{' '}
+                {snapshot.storyCount} stories. Every story can still be picked from the news wire below.
               </p>
+            )}
+
+            {recSource && (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1 text-[12px] font-semibold text-secondary-foreground">
+                  {recSourceLabel}
+                </p>
+                {!refreshFailed && (
+                  <span className="text-[12px] text-muted-foreground">
+                    AI compares up to 40 of the most recent stories per section;
+                    any of today&apos;s stories can still be picked from the news wire.
+                  </span>
+                )}
+              </div>
             )}
 
             {recError && !aiNotConfigured && (
               <p role="alert" className="rounded-md bg-destructive/10 px-4 py-3 text-sm text-destructive">
-                Story suggestions are unavailable.
+                {recommendationFailureMessage(recError)}
               </p>
             )}
 
@@ -1175,12 +1292,20 @@ export default function PulseWizard() {
                   functionId={functionId}
                   suggestions={recommendationsBySection[functionId] ?? []}
                   loading={recommend.isPending && !recommend.data}
-                  aiError={aiNotConfigured ? 'AI_NOT_CONFIGURED' : (recError ? (recError.message ?? String(recError)) : null)}
+                  aiError={
+                    aiNotConfigured
+                      ? 'AI_NOT_CONFIGURED'
+                      : providerFailedSections.has(functionId)
+                        ? 'AI_PROVIDER_ERROR'
+                        : recError
+                          ? 'AI_REQUEST_ERROR'
+                          : null
+                  }
                   pickedIds={pickedJudgementIds}
                   onUse={(row) => onUse(functionId, row)}
                   onReject={onReject}
                   onPick={(fn, s) => onPickOwn(fn, s)}
-                  stories={todayStories}
+                  stories={snapshot.stories}
                   takenIds={takenEventIds}
                   busy={accept.isPending || reject.isPending}
                 />
