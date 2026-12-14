@@ -341,14 +341,14 @@ describe('pulse API: list events', () => {
     assert.equal(store.calls.findMany[0].skip, 0);
   });
 
-  test('sourceName comes from the first source chain', async () => {
+  test('sourceName prefers the article publisher over the discovery source', async () => {
     const store = makeStore([
-      event({ id: 'a', sources: [{ rawDocument: { source: { name: 'Regulator Watch' } } }] }),
+      event({ id: 'a', sources: [{ rawDocument: { publisherName: 'BBC', source: { name: 'Brave — Nigeria breaches' } } }] }),
       event({ id: 'b', sources: [] }),
     ]);
     const { payload } = await withPrisma(store, () => callController(listPulseEvents, { query: {} }));
     const byId = Object.fromEntries(payload.items.map((i) => [i.id, i]));
-    assert.equal(byId.a.sourceName, 'Regulator Watch');
+    assert.equal(byId.a.sourceName, 'BBC');
     assert.equal(byId.b.sourceName, null);
   });
 });
