@@ -165,6 +165,17 @@ export const config = {
       baseUrl: process.env.NP_LLM_BASE_URL || process.env.NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1',
       provider: process.env.NP_LLM_PROVIDER || 'nvidia-nim',
 
+      // Cloudflare Workers AI transport (optional). When BOTH are set, EVERY LLM
+      // tier (classification, drafting, rewriter) is dispatched to Cloudflare
+      // `/ai/run/{model}` instead of the OpenAI SDK. The model strings below stay
+      // verbatim (e.g. `@cf/meta/llama-3.3-70b-instruct-fp8-fast`). Unset = the
+      // OpenAI-compatible path is used unchanged.
+      cloudflare: {
+        accountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
+        apiToken: process.env.CLOUDFLARE_AI_API_KEY || '',
+        baseUrl: process.env.CLOUDFLARE_AI_BASE_URL || '',
+      },
+
       // Cheap/fast tier: bulk tagging, entity extraction, classification.
       // Basic JSON smoke-verified 2026-12-14; not the full pipeline proven.
       bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',

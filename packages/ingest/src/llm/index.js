@@ -107,6 +107,16 @@ export function isLoopbackUrl(url) {
  * @param {string} config.bulkModel
  * @param {string} config.frontierModel
  * @param {string} [config.provider] informational label only (never used to branch)
+ * @param {object} [config.cloudflare] Cloudflare Workers AI transport. When
+ *   BOTH `accountId` and `apiToken` are set, every call is dispatched to the
+ *   Workers AI REST endpoint (`/client/v4/accounts/{id}/ai/run/{model}`)
+ *   instead of the OpenAI SDK — the same model string is used verbatim (e.g.
+ *   `@cf/meta/llama-3.3-70b-instruct-fp8-fast`). All retry, fallback, JSON
+ *   extraction and schema validation below are shared by both transports, so a
+ *   provider swap is a config change, never a per-feature change.
+ * @param {string} [config.cloudflare.accountId]
+ * @param {string} [config.cloudflare.apiToken]
+ * @param {string} [config.cloudflare.baseUrl] override the API origin (testing)
  * @param {string} [config.fallbackModel] one model-string swap attempted after primary exhaustion
  * @param {string} [config.fallbackBaseUrl] optional baseUrl for the fallback attempt
  * @param {string} [config.fallbackApiKey] optional apiKey for the fallback attempt
@@ -123,6 +133,63 @@ export function createLlm(config) {
   const tierModel = { bulk: config.bulkModel, frontier: config.frontierModel };
   const provider = config.provider || 'openai-compatible';
   const jsonMode = config.jsonMode !== false; // default true
+
+  // Cloudflare Workers AI transport (optional). When both fields are present,
+  // calls go to `/ai/run/{model}`; otherwise the OpenAI SDK path is unchanged.
+  const cf = config.cloudflare?.accountId && config.cloudflare?.apiToken ? config.cloudflare : null;
+  const cfBaseUrl = cf ? (cf.baseUrl || 'https://api.cloudflare.com').replace(/\/$/, '') : null;
+
+  /**
+   * One Cloudflare Workers AI call for a single model. Returns the assistant
+   * text (same contract as the OpenAI path) so the shared parse/schema logic
+   * below is identical for both transports.
+   */
+  async function cloudflareOnce({ model, system, prompt, maxTokens, signal }) {
+    const url = `${cfBaseUrl}/client/v4/accounts/${cf.accountId}/ai/run/${model}`;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        signal,
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${cf.apiToken}`,
+        },
+        body: JSON.stringify({
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: prompt },
+          ],
+          temperature: config.temperature ?? 0.2,
+          max_tokens: maxTokens ?? config.maxTokens ?? 1024,
+        }),
+      });
+    } catch (err) {
+      throw new LlmError(`Cloudflare request failed: ${err.message}`, { status: err?.status });
+    }
+    let payload;
+    try {
+      payload = await res.json();
+    } catch {
+      throw new LlmError(`Cloudflare returned non-JSON envelope (HTTP ${res.status})`, { status: res.status });
+    }
+    if (!res.ok || payload?.success === false) {
+      const message = Array.isArray(payload?.errors) && payload.errors.length
+        ? payload.errors.map((e) => e?.message || JSON.stringify(e)).join('; ')
+        : `HTTP ${res.status}`;
+      throw new LlmError(`Cloudflare request failed: ${message}`, { status: res.status });
+    }
+    // Workers AI returns an OpenAI-shaped object nested under `result`; some
+    // models answer in `response` instead. Reasoning text is NEVER read unless
+    // the caller explicitly opted in (same rule as the OpenAI path). Cloudflare
+    // names that field `reasoning`; the OpenAI path uses `reasoning_content`.
+    const message = payload?.result?.choices?.[0]?.message ?? {};
+    if (config.reasoningContentAsText === true && !message.content) {
+      const reasoning = message.reasoning_content ?? message.reasoning;
+      if (reasoning) return reasoning;
+    }
+    return message.content ?? payload?.result?.response ?? '';
+  }
 
   // Clients are memoised per credential/baseUrl pair so the primary and an
   // optionally-different fallback target each keep a single SDK client.
@@ -202,8 +269,26 @@ export function createLlm(config) {
 
   /** One request attempt against a specific model/credential target. */
   async function requestOnce({ model, tier, target, system, prompt, schema, maxTokens, attempt, signal }) {
-    const client = await getClient(target);
     const startedAt = Date.now();
+
+    // Cloudflare transport (when configured) short-circuits the OpenAI path.
+    // The SAME model string and the SAME parse/schema/retry logic below apply,
+    // so classification, drafting and the rewriter all share one code path.
+    if (cf) {
+      const text = await cloudflareOnce({ model, system, prompt, maxTokens, signal });
+      let parsed;
+      try {
+        parsed = JSON.parse(extractJson(text));
+      } catch {
+        throw new LlmError('LLM returned non-JSON output', { raw: text, retryableOutput: true });
+      }
+      const { ok, errors } = validateSchema(parsed, schema);
+      if (!ok) throw new LlmError(`LLM output failed schema: ${errors.join('; ')}`, { raw: text, retryableOutput: true });
+      logRecord({ model, tier, attempt, startedAt, fallback: Boolean(target.fallback), finishReason: null, usage: undefined });
+      return parsed;
+    }
+
+    const client = await getClient(target);
     let res;
     try {
       const payload = {
@@ -255,9 +340,10 @@ export function createLlm(config) {
 
     // Validate and construct (or reuse) the client before the retry loop, so a
     // bad baseUrl fails fast with its own error instead of being re-wrapped as a
-    // transient request failure and retried.
+    // transient request failure and retried. The Cloudflare transport has no
+    // OpenAI client to construct, so it is skipped here.
     const primary = { baseUrl: config.baseUrl, apiKey: config.apiKey, fallback: false };
-    await getClient(primary);
+    if (!cf) await getClient(primary);
 
     const maxAttempts = config.maxAttempts ?? 3;
     let lastErr;

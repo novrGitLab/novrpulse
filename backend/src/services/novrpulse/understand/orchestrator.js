@@ -21,6 +21,7 @@ export function getLlm() {
       apiKey: c.apiKey,
       baseUrl: c.baseUrl,
       provider: c.provider,
+      cloudflare: c.cloudflare,
       bulkModel: c.bulkModel,
       frontierModel: c.frontierModel,
       fallbackModel: c.fallbackModel,
