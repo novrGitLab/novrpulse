@@ -4,7 +4,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { fetchText } from '@novr/ingest/fetch';
 import { extractArticle } from '@novr/ingest/article';
 import { prisma } from '../utils/prisma.js';
-import { BadRequest, Conflict, NotFound, Unprocessable } from '../utils/AppError.js';
+import { BadRequest, Conflict, NotFound } from '../utils/AppError.js';
 import { eligibility, safeUrl } from './publicNews.js';
 import { getLlm } from './novrpulse/understand/orchestrator.js';
 import { isArrestItem } from './novrpulse/project/templates/f7.js';
@@ -71,13 +71,25 @@ Always return ALL of the required JSON fields, whatever the value of sufficient:
 
 Return JSON: {"sufficient":true,"headline":"...","standfirst":"...","sections":[{"heading":"...","paragraphs":["..."]}]}`;
 
-export function validateArticle(value, evidence) {
+/**
+ * Review a manuscript. STRUCTURAL problems (missing headline / sections) still
+ * fail — they cannot render. CONTENT concerns (verbatim overlap, arrest copy,
+ * AI-sounding meta text) are returned as WARNINGS so the draft is still saved
+ * and shown; the editor decides before approving. This mirrors the
+ * `aiDraft` rewrite guard (warn, never block).
+ *
+ * @param {object} value
+ * @param {string} evidence
+ * @returns {{ article: object, warnings: string[] }}
+ */
+export function reviewArticle(value, evidence) {
   const parsed = manuscript.validate(value);
   if (parsed.error)
     throw BadRequest(
       'Each story needs a headline, a standfirst and at least two titled sections with complete paragraphs.',
     );
   const article = parsed.value;
+  const warnings = [];
   const copy = [
     article.headline,
     article.standfirst,
@@ -87,7 +99,7 @@ export function validateArticle(value, evidence) {
     isArrestItem({ body: copy }) ||
     /\b(as an ai|language model|the provided (text|article)|i cannot|we recommend)\b/i.test(copy)
   )
-    throw Unprocessable('This copy needs editorial review before it can be saved.');
+    warnings.push('This copy may need editorial review before it is published.');
   const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   const phrases = (text) => {
     const w = words(text);
@@ -95,8 +107,72 @@ export function validateArticle(value, evidence) {
   };
   const original = new Set(phrases(evidence));
   if (article.sections.some((s) => s.paragraphs.some((p) => phrases(p).some((v) => original.has(v)))))
-    throw Unprocessable('Rephrase passages that closely match the publisher.');
-  return article;
+    warnings.push('Some passages closely match the publisher. Rewrite them in your own words before publishing.');
+  return { article, warnings };
+}
+
+/** Back-compat wrapper: review and return only the cleaned article. */
+export function validateArticle(value, evidence) {
+  return reviewArticle(value, evidence).article;
+}
+
+/** Source copy shorter than this is reported as a warning, never a block. */
+const MIN_SOURCE_CHARS = 650;
+
+/** Trim/collapse text and guarantee a non-empty value within the schema range. */
+function clipText(text, min, max, fallback) {
+  let value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value) value = String(fallback ?? '').replace(/\s+/g, ' ').trim();
+  if (value.length > max) value = value.slice(0, max).trim();
+  while (value.length < min) value = `${value}${value ? ' ' : ''}${fallback || 'Details remain limited.'}`.slice(0, max).trim();
+  return value;
+}
+
+/**
+ * Make an LLM rewrite saveable even when it declares the source insufficient or
+ * returns empty sections: fill every required field from the source/summary so
+ * the editor always sees a draft (content concerns are warnings, not blocks).
+ */
+export function normalizeGeneratedDraft(result, row, sourceText) {
+  const prose = String(sourceText ?? '').replace(/\s+/g, ' ').trim();
+  const summary = [row.summary, row.whatItMeans].filter(Boolean).join(' ');
+  const seed = prose || summary || row.title || 'Story';
+  const sentences = seed.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  const half = Math.max(1, Math.ceil(sentences.length / 2));
+  const first = sentences.slice(0, half).join(' ') || seed;
+  const second = sentences.slice(half).join(' ') || first;
+
+  const heading = (value, i) =>
+    clipText(value, 3, 110, ['What happened', 'Context and impact', 'What happens next'][i] || `Section ${i + 1}`);
+  const paragraph = (value, i) =>
+    clipText(value, 35, 1600, sentences[i] || first);
+
+  const incoming = Array.isArray(result?.sections) ? result.sections : [];
+  const sections = incoming
+    .map((section, i) => {
+      const paragraphs = (Array.isArray(section?.paragraphs) ? section.paragraphs : [])
+        .filter((p) => typeof p === 'string' && p.trim())
+        .slice(0, 5)
+        .map((p, j) => paragraph(p, i + j));
+      return { heading: heading(section?.heading, i), paragraphs };
+    })
+    .filter((section) => section.paragraphs.length > 0)
+    .slice(0, 6);
+
+  const fallback = [
+    { heading: 'What happened', paragraphs: [paragraph(first, 0)] },
+    { heading: 'What it means', paragraphs: [paragraph(second, 1)] },
+  ];
+  for (const section of fallback) {
+    if (sections.length >= 2) break;
+    sections.push(section);
+  }
+
+  return {
+    headline: clipText(result?.headline, 8, 220, row.title || 'Untitled story'),
+    standfirst: clipText(result?.standfirst, 28, 650, first || row.summary || `A report on ${row.title || 'this story'}.`),
+    sections,
+  };
 }
 
 const staffFields = {
@@ -152,6 +228,7 @@ export async function reviewRecord(id) {
 }
 
 async function evidenceFor(row) {
+  let best = null;
   for (const { rawDocument: doc } of row.sources) {
     if (
       doc.source.paywall ||
@@ -175,12 +252,30 @@ async function evidenceFor(row) {
     } catch {
       /* A stored feed can already contain the complete article. */
     }
-    if (text.length >= 650 && !isArrestItem({ body: text }))
-      return { text: text.slice(0, 20000), source: doc.source.name, url };
+    if (!best || text.length > best.text.length) {
+      best = { text, source: doc.source.name, url };
+    }
+    if (text.length >= MIN_SOURCE_CHARS && !isArrestItem({ body: text })) {
+      return { text: text.slice(0, 20000), source: doc.source.name, url, warnings: [] };
+    }
   }
-  throw Unprocessable(
-    'A substantive publisher source is required. The available copy is too short or unavailable.',
-  );
+  if (best?.text) {
+    return {
+      text: best.text.slice(0, 20000),
+      source: best.source,
+      url: best.url,
+      warnings: ['The available source copy is short. The draft may miss detail; review it before publishing.'],
+    };
+  }
+  // No publisher copy at all: still produce a best-effort draft from the story
+  // summary/context rather than blocking the editor.
+  const fallback = [row.title, row.summary, row.whatItMeans].filter(Boolean).join('\n\n').trim();
+  return {
+    text: fallback.slice(0, 20000),
+    source: row.sources?.[0]?.rawDocument?.source?.name || 'NovrPulse',
+    url: safeUrl(row.canonicalUrl) || '',
+    warnings: ['No usable publisher copy was available. The draft is based on the story summary and should be checked carefully.'],
+  };
 }
 
 export async function generateArticle(id, version, { evidence = evidenceFor, llm = getLlm } = {}) {
@@ -195,13 +290,22 @@ export async function generateArticle(id, version, { evidence = evidenceFor, llm
     schema,
     maxTokens: 2500,
   });
-  if (result.sufficient !== true) throw Unprocessable('The source does not support a complete story.');
-  const { headline, standfirst, sections } = result;
-  const draft = validateArticle({ headline, standfirst, sections }, source.text);
-  return updateArticle(id, version, {
-    articleDraft: { ...draft, sourceUrl: source.url, sourceName: source.source },
+  const warnings = [...(source.warnings ?? [])];
+  if (result.sufficient !== true)
+    warnings.push('The source is thin. The AI produced a best-effort draft; review it before publishing.');
+  const normalized = normalizeGeneratedDraft(result, row, source.text);
+  const reviewed = reviewArticle(normalized, source.text);
+  const mergedWarnings = [...new Set([...warnings, ...reviewed.warnings])];
+  const saved = await updateArticle(id, version, {
+    articleDraft: {
+      ...reviewed.article,
+      sourceUrl: source.url,
+      sourceName: source.source,
+      warnings: mergedWarnings,
+    },
     articleEvidence: source.text,
   });
+  return { ...saved, warnings: mergedWarnings };
 }
 
 async function updateArticle(id, version, data, tx = prisma) {
@@ -230,12 +334,14 @@ export async function saveArticle(id, version, article, { publishBy, region, pho
   const edition = region ?? row.articleDraft.region ?? row.articleRegion ?? row.cyberRegion ?? null;
   if (edition !== null && !['NG', 'AF', 'GLOBAL'].includes(edition))
     throw BadRequest('Select a valid edition.');
-  const content = validateArticle(article, row.articleEvidence);
+  const reviewed = reviewArticle(article, row.articleEvidence);
+  const content = reviewed.article;
   const draft = {
     ...content,
     region: edition,
     sourceUrl: row.articleDraft.sourceUrl,
     sourceName: row.articleDraft.sourceName,
+    warnings: reviewed.warnings,
   };
   const gallery = photos === undefined ? row.photos : normalizePhotos(photos);
   const changed =
@@ -257,7 +363,7 @@ export async function saveArticle(id, version, article, { publishBy, region, pho
       tx,
     );
     if (changed) await syncEditionPhotos(tx, { eventId: id }, gallery);
-    return result;
+    return { ...result, warnings: reviewed.warnings };
   });
 }
 

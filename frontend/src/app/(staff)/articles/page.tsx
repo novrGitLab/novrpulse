@@ -13,7 +13,7 @@ export default function Articles() {
   const [search, setSearch] = useState('');
   const [pages, setPages] = useState<string[]>(['']);
   const after = pages.at(-1);
-  const { data, isPending, isError, refetch } = useQuery<{ items: Row[]; next: string | null }>({
+  const { data, isPending, isError, isFetching, refetch } = useQuery<{ items: Row[]; next: string | null }>({
     queryKey: ['article-queue', search, after],
     queryFn: () => api('/articles', { query: { ...(search && { search }), ...(after && { after }) } }),
   });
@@ -21,7 +21,16 @@ export default function Articles() {
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
       <PageHeader
         title="Article review"
-        actions={user?.role === 'ADMIN' && <Link className="btn-secondary" href="/articles/rejected">Rejected stories</Link>}
+        actions={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => refetch()} disabled={isFetching}>
+              {isFetching ? 'Refreshing…' : 'Refresh'}
+            </Button>
+            {user?.role === 'ADMIN' && (
+              <Link className="btn-secondary" href="/articles/rejected">Rejected stories</Link>
+            )}
+          </>
+        }
         description="Prepare, edit and approve stories for the public edition."
       />
       <form

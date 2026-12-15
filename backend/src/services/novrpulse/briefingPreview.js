@@ -431,6 +431,17 @@ export function selectStories(sections, max = Number.MAX_SAFE_INTEGER) {
  */
 function leadSectionHtml(story) {
   if (!story) return '';
+  const parts = [
+    sectionHeader(8),
+    `<p style="margin:16px 0 6px;font-size:18px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`,
+  ];
+  // A manually authored piece must render EVERY typed paragraph here too — the
+  // per-section blocks are a separate path from `editionSections`.
+  if (story.manual && story.manualText) {
+    parts.push(`<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${manualTextHtml(story.manualText)}</p>`);
+    parts.push(storyLinksHtml(story));
+    return sectionShell(parts.join(''));
+  }
   const s = story.slots;
   const summary = slotValue(s, 'Summary');
   const impact = slotValue(s, 'Impact');
@@ -438,8 +449,6 @@ function leadSectionHtml(story) {
   const mitigation = slotValue(s, 'Mitigation');
   const whyItMatters = slotValue(s, 'Why it matters');
 
-  const parts = [sectionHeader(8)];
-  parts.push(`<p style="margin:16px 0 6px;font-size:18px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`);
   parts.push(storyLinksHtml(story));
   if (summary) {
     parts.push(`<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;"><strong style="color:#ffffff;">Summary:</strong> ${escapeHtml(summary)}</p>`);
@@ -544,9 +553,12 @@ function newsSectionHtml(stories) {
   const blocks = stories.map((story, i) => {
     const summary = slotValue(story.slots, 'What happened') || story.body;
     const divider = i === 0 ? '' : '<hr style="border:0;border-top:1px solid #1E2A45;margin:16px 0;">';
-    const summaryHtml = summary
-      ? `<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(summary)}</p>`
-      : '';
+    // Manual pieces render everything typed; generated pieces stay a teaser.
+    const summaryHtml = story.manual && story.manualText
+      ? `<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${manualTextHtml(story.manualText)}</p>`
+      : summary
+        ? `<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(summary)}</p>`
+        : '';
     const src = storyLinksHtml(story);
     return `${divider}<p style="margin:16px 0 4px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>${summaryHtml}${src}`;
   });
@@ -571,6 +583,11 @@ function attackSectionHtml(story) {
     sectionHeader(4),
     `<p style="margin:16px 0 8px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`,
   ];
+  if (story.manual && story.manualText) {
+    parts.push(`<p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${manualTextHtml(story.manualText)}</p>`);
+    parts.push(storyLinksHtml(story));
+    return sectionShell(parts.join(''));
+  }
   for (const [label, display] of lines) {
     const value = slotValue(s, label);
     if (value) {
@@ -593,7 +610,9 @@ function attackSectionHtml(story) {
 /** Pre-render the 🏛️ Regulatory Impact block from the fn 1 story. */
 function regulatorySectionHtml(story) {
   if (!story) return '';
-  const body = slotValue(story.slots, 'What it means for organisations') || story.body;
+  const body = story.manual && story.manualText
+    ? manualTextHtml(story.manualText)
+    : escapeHtml(slotValue(story.slots, 'What it means for organisations') || story.body || '');
   const parts = [
     sectionHeader(1),
     `<p style="margin:16px 0 8px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`,
@@ -601,7 +620,7 @@ function regulatorySectionHtml(story) {
   if (body) {
     parts.push(
       '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#0A0F1C;border-radius:14px;">'
-      + `<tr><td style="padding:12px 16px;"><p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(body)}</p></td></tr></table>`,
+      + `<tr><td style="padding:12px 16px;"><p style="margin:0;font-size:14px;line-height:1.6;color:#C4CBE4;">${body}</p></td></tr></table>`,
     );
   }
   return sectionShell(parts.join(''));
@@ -613,10 +632,13 @@ function regulatorySectionHtml(story) {
  */
 function productSectionHtml(story) {
   if (!story || !story.body) return '';
+  const prose = story.manual && story.manualText
+    ? manualTextHtml(story.manualText)
+    : escapeHtml(story.body);
   const parts = [
     sectionHeader(6),
     `<p style="margin:16px 0 6px;font-size:16px;font-weight:bold;color:#ffffff;">${escapeHtml(story.headline)}</p>`,
-    `<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#C4CBE4;">${escapeHtml(story.body)}</p>`,
+    `<p style="margin:0 0 8px;font-size:14px;line-height:1.6;color:#C4CBE4;">${prose}</p>`,
   ];
   parts.push(storyLinksHtml(story));
   return sectionShell(parts.join(''));
@@ -657,13 +679,16 @@ function eventsSectionHtml(stories) {
 /** Pre-render the 🎓 Public Education & Advocacy block from the fn 3 story. */
 function glossarySectionHtml(story) {
   if (!story) return '';
-  const definition = slotValue(story.slots, 'Explain in plain terms') || story.body;
-  const term = slotValue(story.slots, 'Explain in plain terms') ? story.headline : '';
+  const manualDefinition = story.manual && story.manualText;
+  const definition = manualDefinition
+    ? manualTextHtml(story.manualText)
+    : escapeHtml(slotValue(story.slots, 'Explain in plain terms') || story.body || '');
+  const term = !manualDefinition && slotValue(story.slots, 'Explain in plain terms') ? story.headline : '';
   if (!definition) return '';
   const head = term ? `<strong style="color:#ffffff;">${escapeHtml(term)}:</strong> ` : '';
   return sectionShell(
     sectionHeader(3)
-    + `<p style="margin:16px 0 0;font-size:14px;line-height:1.6;color:#C4CBE4;">${head}${escapeHtml(definition)}</p>`,
+    + `<p style="margin:16px 0 0;font-size:14px;line-height:1.6;color:#C4CBE4;">${head}${definition}</p>`,
   );
 }
 

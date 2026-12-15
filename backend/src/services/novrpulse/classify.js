@@ -469,12 +469,18 @@ export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = 
     try {
       entries = await completeEntries(batch);
     } catch (err) {
-      // A failed batch leaves those events unclassified (retried on a later run);
-      // it must not abort the whole pass.
+      // A provider/config failure (401/403 or an invalid base URL) will fail every
+      // per-story retry too — record the batch once and move on. Any OTHER batch
+      // failure (notably the 400 "failed to generate JSON" seen with large Groq
+      // batches) is recovered by the per-story loop below, so one oversized batch
+      // can never drop the whole day's stories.
       logger.warn({ message: err.message, batch: batch.length }, 'classification batch failed');
-      results.push({ ids: batch.map((e) => e.id), error: err.message });
-      skipped += batch.length;
-      continue;
+      if (err?.status === 401 || err?.status === 403 || err?.configError) {
+        results.push({ ids: batch.map((e) => e.id), error: err.message });
+        skipped += batch.length;
+        continue;
+      }
+      entries = [];
     }
 
     // Apply every valid entry that maps to a story in THIS batch (by index), and

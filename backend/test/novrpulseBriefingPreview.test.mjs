@@ -14,6 +14,7 @@ import {
   manualBodyText,
   manualTextHtml,
   groupStories,
+  buildTokenMap,
   renderBriefingPreview,
   formatBriefingDate,
   CURATED_PLACEHOLDER,
@@ -559,6 +560,22 @@ describe('briefing preview: manual pieces are never truncated', () => {
     assert.equal(story.manualText, '');
     const html = renderOne(story);
     assert.ok(!html.includes('Third sentence hidden'), 'generated copy is still teasered');
+  });
+
+  test('per-section blocks also render the full manual text, not a teaser', () => {
+    const long =
+      'This trailing sentence is deliberately longer than the two-hundred-and-forty character teaser budget so any teaser-based section render would cut it and add an ellipsis.';
+    const tokensByFunction = { 1: 'regulatorySection', 3: 'glossarySection', 4: 'attackSection', 7: 'newsSection', 8: 'leadSection' };
+    for (const [id, token] of Object.entries(tokensByFunction)) {
+      const functionId = Number(id);
+      const body = `Manual ${functionId} headline\n\n${long}`;
+      const groups = groupStories([
+        { functionId, items: [{ position: 0, publishItem: { functionId, body, templateVersion: MANUAL } }] },
+      ]);
+      const html = buildTokenMap({ date: '19 November 2026', preheader: '', groups, unsubscribeUrl: '' }).get(token);
+      assert.ok(html.includes(long), `fn ${functionId} section renders the full manual sentence`);
+      assert.ok(!html.includes(long.slice(0, 240).trimEnd() + '…'), `fn ${functionId} has no teaser ellipsis`);
+    }
   });
 
   test('REAL RENDER: a long multi-paragraph fn 5 Events item is identical for manual vs generated', () => {
