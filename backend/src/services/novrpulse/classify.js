@@ -39,6 +39,7 @@ function getLlm() {
       baseUrl: c.baseUrl,
       provider: c.provider,
       cloudflare: c.cloudflare,
+      tiers: c.tiers,
       bulkModel: c.classifyModel,
       disableThinking: c.classifyModel === 'nvidia/nemotron-3.5-lightning-30b-a3b',
       frontierModel: c.frontierModel,

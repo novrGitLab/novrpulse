@@ -101,6 +101,7 @@ function getLlm() {
       baseUrl: c.baseUrl,
       provider: c.provider,
       cloudflare: c.cloudflare,
+      tiers: c.tiers,
       bulkModel: c.bulkModel,
       frontierModel: c.frontierModel,
       fallbackModel: c.fallbackModel,
