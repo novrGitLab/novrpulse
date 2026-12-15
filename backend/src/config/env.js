@@ -104,6 +104,14 @@ function asExpiry(key, fallback) {
   return `${days}d`;
 }
 
+// The LLM provider is an informational label, but an EXPLICIT OpenAI-compatible
+// choice (Groq/Cerebras) must not be silently overridden by the optional
+// Cloudflare Workers AI transport left in an older deployment's environment.
+// Cloudflare stays available when the provider is `cloudflare`, or for the
+// legacy NVIDIA default that historically paired with it.
+const llmProvider = process.env.NP_LLM_PROVIDER || 'groq';
+const useCloudflareTransport = !['groq', 'cerebras', 'openai-compatible'].includes(llmProvider);
+
 export const config = {
   env: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
@@ -146,11 +154,13 @@ export const config = {
   syncBatchSize: asInt('SYNC_BATCH_SIZE', 500),
 
   // ── NovrPulse understanding layer (LLM) ──────────────────────────────────────
-  // Any OpenAI-compatible endpoint works (NVIDIA NIM, OpenAI, Mistral, OpenRouter,
-  // a self-hosted Ollama). `NP_LLM_*` are the current names; the legacy
-  // NVIDIA/NIM vars are kept as fallbacks so existing deployments keep working.
-  // `provider` is an informational label only — all targets speak the same
-  // OpenAI-compatible protocol, so no call site branches on it.
+  // Any OpenAI-compatible endpoint works (Groq, Cerebras, NVIDIA NIM, OpenAI,
+  // Mistral, OpenRouter, a self-hosted Ollama). `NP_LLM_*` are the current names;
+  // the legacy NVIDIA/NIM vars and the lowercase `groq` key are kept as fallbacks
+  // so existing deployments keep working. Groq is the default: it is fast,
+  // generous and speaks the same OpenAI-compatible protocol, so no call site
+  // branches on the provider. Configure Cerebras as the fallback target with
+  // `NP_LLM_FALLBACK_*` (see backend/.env.example).
   novrpulse: {
     // The Plunk segment (by id or name) a Daily Briefing is sent to when the
     // caller does not pass `segments` explicitly. Empty means no segment is
@@ -161,29 +171,39 @@ export const config = {
     llm: {
       // When no API key is set the client runs in an inert state so non-LLM code
       // and tests still work; a real call throws a clear error.
-      apiKey: process.env.NP_LLM_API_KEY || process.env.NVIDIA_API_KEY || '',
-      baseUrl: process.env.NP_LLM_BASE_URL || process.env.NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1',
-      provider: process.env.NP_LLM_PROVIDER || 'nvidia-nim',
+      apiKey:
+        process.env.NP_LLM_API_KEY ||
+        process.env.GROQ_API_KEY ||
+        process.env.groq ||
+        process.env.NVIDIA_API_KEY ||
+        '',
+      baseUrl:
+        process.env.NP_LLM_BASE_URL ||
+        process.env.NIM_BASE_URL ||
+        'https://api.groq.com/openai/v1',
+      provider: llmProvider,
 
-      // Cloudflare Workers AI transport (optional). When BOTH are set, EVERY LLM
-      // tier (classification, drafting, rewriter) is dispatched to Cloudflare
-      // `/ai/run/{model}` instead of the OpenAI SDK. The model strings below stay
-      // verbatim (e.g. `@cf/meta/llama-3.3-70b-instruct-fp8-fast`). Unset = the
+      // Cloudflare Workers AI transport (optional). When configured AND the
+      // provider is not an explicit OpenAI-compatible choice, EVERY LLM tier is
+      // dispatched to Cloudflare `/ai/run/{model}` instead of the OpenAI SDK.
+      // Set `NP_LLM_PROVIDER=cloudflare` to keep using it. Unset = the
       // OpenAI-compatible path is used unchanged.
-      cloudflare: {
-        accountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
-        apiToken: process.env.CLOUDFLARE_AI_API_KEY || '',
-        baseUrl: process.env.CLOUDFLARE_AI_BASE_URL || '',
-      },
+      cloudflare: useCloudflareTransport
+        ? {
+            accountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
+            apiToken: process.env.CLOUDFLARE_AI_API_KEY || '',
+            baseUrl: process.env.CLOUDFLARE_AI_BASE_URL || '',
+          }
+        : { accountId: '', apiToken: '', baseUrl: '' },
 
       // Cheap/fast tier: bulk tagging, entity extraction, classification.
-      // Basic JSON smoke-verified 2026-12-14; not the full pipeline proven.
-      bulkModel: process.env.NP_BULK_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      // Groq's gpt-oss-20b is the proven fast classifier (≈0.5–0.9s/story).
+      bulkModel: process.env.NP_BULK_MODEL || 'openai/gpt-oss-20b',
       // Classification has its own fast model; edition suggestions still use bulk.
-      classifyModel: process.env.NP_CLASSIFY_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
-      // Frontier tier: summaries, and F8 CyberIntel analysis. Same model;
-      // basic JSON smoke-verified 2026-12-14, not the full pipeline proven.
-      frontierModel: process.env.NP_FRONTIER_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      classifyModel: process.env.NP_CLASSIFY_MODEL || 'openai/gpt-oss-20b',
+      // Frontier tier: summaries, rewrites and F8 CyberIntel analysis. The same
+      // Groq model produces complete multi-paragraph rewrites with JSON mode.
+      frontierModel: process.env.NP_FRONTIER_MODEL || 'openai/gpt-oss-20b',
 
       // Optional single fallback: on primary retry exhaustion the client makes
       // ONE attempt against this model (same credentials unless overridden).

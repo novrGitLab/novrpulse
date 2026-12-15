@@ -48,13 +48,14 @@ router.get(
   '/:id',
   asyncHandler(async (req, res) => {
     const row = await reviewRecord(req.params.id);
-    const { sourceUrl, sourceName, region, ...draft } = row.articleDraft || {};
+    const { sourceUrl, sourceName, region, warnings, ...draft } = row.articleDraft || {};
     res.json({
       id: row.id,
       title: row.title,
       version: row.articleVersion,
       photos: row.photos ?? [],
       draft: row.articleDraft ? draft : null,
+      warnings: Array.isArray(warnings) ? warnings : [],
       approvedAt: row.articleApprovedAt,
       region: region ?? row.articleRegion ?? row.cyberRegion,
       evidence: row.articleEvidence,

@@ -19,6 +19,7 @@ type Review = {
   title: string;
   version: number;
   draft: Article | null;
+  warnings: string[];
   approvedAt: string | null;
   region: string | null;
   evidence: string | null;
@@ -29,7 +30,7 @@ export default function StoryEditor({ params }: { params: Promise<{ id: string }
   const { id } = use(params);
   const { user } = useAuth();
   const path = '/articles/' + encodeURIComponent(id);
-  const { data, isPending, isError, refetch } = useQuery<Review>({
+  const { data, isPending, isError, isFetching, refetch } = useQuery<Review>({
     queryKey: ['review-record', id],
     queryFn: () => api(path),
     refetchOnWindowFocus: false,
@@ -41,12 +42,14 @@ export default function StoryEditor({ params }: { params: Promise<{ id: string }
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
   useEffect(() => {
     if (data) {
       setDraft(data.draft);
       setPhotos(data.photos || []);
       setRegion(data.region ?? '');
       setVersion(data.version);
+      setWarnings(Array.isArray(data.warnings) ? data.warnings : []);
     }
   }, [data]);
   async function submit(action: 'generate' | 'save' | 'publish' | 'photos') {
@@ -65,6 +68,7 @@ export default function StoryEditor({ params }: { params: Promise<{ id: string }
         },
       });
       setVersion(result.version);
+      setWarnings(Array.isArray(result?.warnings) ? result.warnings : []);
       await refetch();
       setMessage(
         action === 'publish'
@@ -93,11 +97,28 @@ export default function StoryEditor({ params }: { params: Promise<{ id: string }
       {isError && <Button onClick={() => refetch()}>Retry loading story</Button>}
       {data && (
         <>
-          <PageHeader title={data.title} />
+          <PageHeader
+            title={data.title}
+            actions={
+              <Button variant="secondary" size="sm" onClick={() => refetch()} disabled={isFetching}>
+                {isFetching ? 'Refreshing…' : 'Refresh'}
+              </Button>
+            }
+          />
           {data.sourceUrl && (
             <a className="text-highlight underline" href={data.sourceUrl} target="_blank" rel="noreferrer">
               Source reporting · {data.source}
             </a>
+          )}
+          {warnings.length > 0 && (
+            <div role="status" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+              <p className="font-semibold">Review before publishing</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {warnings.map((warning, i) => (
+                  <li key={i}>{warning}</li>
+                ))}
+              </ul>
+            </div>
           )}
           {data.evidence && (
             <details className="article-evidence">

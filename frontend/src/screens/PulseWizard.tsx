@@ -290,10 +290,11 @@ function PickOwnPanel({ functionId, stories, takenIds, onPick, onCancel }) {
 function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, selected, ...rowProps }) {
   const [pickOpen, setPickOpen] = useState(false);
   const providerFailed = aiError === 'AI_PROVIDER_ERROR';
-  // `selected` is THIS section's pick as the parent holds it. A manually picked
-  // story carries `judgementId: null`, so it is never an AI suggestion row — it
-  // needs its own selection line, or Add would look like a no-op.
-  const manualSelected = selected?.manual === true;
+  // `selected` is THIS section's picks as the parent holds them. A manually
+  // picked story carries `judgementId: null`, so it is never an AI suggestion
+  // row — it needs its own selection line, or Add would look like a no-op.
+  const manualSelections = (selected ?? []).filter((pick) => pick.manual === true);
+  const manualSelected = manualSelections.length > 0;
 
   return (
     <section className="border-b border-border pb-5">
@@ -308,15 +309,15 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, se
         </span>
       </div>
 
-      {manualSelected && (
-        <div className="mb-3 rounded-lg border border-primary/50 bg-primary/5 p-3.5 ring-1 ring-primary/30">
+      {manualSelections.map((pick) => (
+        <div key={pick.eventId} className="mb-3 rounded-lg border border-primary/50 bg-primary/5 p-3.5 ring-1 ring-primary/30">
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
               <p className="font-display text-[15px] font-bold leading-[1.3] text-foreground">
-                {selected.title || 'Untitled story'}
+                {pick.title || 'Untitled story'}
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
-                <span className="font-semibold">{selected.source || 'From today\'s newsroom'}</span>
+                <span className="font-semibold">{pick.source || 'From today\'s newsroom'}</span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">
                   <Check className="h-3 w-3" /> Added — drafting next
                 </span>
@@ -324,7 +325,7 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, se
             </div>
           </div>
         </div>
-      )}
+      ))}
 
       {loading ? (
         <div className="space-y-2">{[0, 1].map((i) => <Skeleton key={i} className="h-16 w-full" />)}</div>
@@ -902,7 +903,10 @@ export default function PulseWizard() {
   const dayKey = lagosTodayKey();
 
   const [step, setStep] = useState(1);
-  const [picks, setPicks] = useState<Record<string,{eventId:string;judgementId:string|null;source:string;title:string;status:string;manual?:boolean}>>({});   // { [functionId]: { judgementId, eventId, title, source, status, manual? } }
+  // AI-recommended sections accept MULTIPLE stories; each section maps to a list.
+  // Manual sections are written in step 3 (`writes`) and stay single-piece.
+  type SectionPick = { eventId:string; judgementId:string|null; source:string; title:string; status:string; manual?:boolean };
+  const [picks, setPicks] = useState<Record<string, SectionPick[]>>({}); // { [functionId]: SectionPick[] }
   const [drafts, setDrafts] = useState({}); // { [`${eventId}|${fn}`]: { itemId, headline, body, status, attempts } }
   const [writes, setWrites] = useState({}); // { [functionId]: true } — manual sections written
   const [closeConfirm, setCloseConfirm] = useState(false);
@@ -1039,14 +1043,14 @@ export default function PulseWizard() {
       : 'Recommended (fallback — no eligible newsroom stories today)';
 
   const takenEventIds = useMemo(
-    () => new Set(Object.values(picks).map((p) => p.eventId)),
+    () => new Set(Object.values(picks).flat().map((p) => p.eventId)),
     [picks],
   );
 
   // Judgement ids already picked — drives the "Added — drafting next" state on
   // the suggestion cards so a successful Use gives immediate visible feedback.
   const pickedJudgementIds = useMemo(
-    () => new Set(Object.values(picks).map((p) => p.judgementId)),
+    () => new Set(Object.values(picks).flat().map((p) => p.judgementId).filter(Boolean)),
     [picks],
   );
 
@@ -1062,27 +1066,36 @@ export default function PulseWizard() {
       }
     }
     setRecError(null);
-    setPicks((prev) => ({
-      ...prev,
-      [functionId]: {
-        judgementId: row.id,
-        eventId: row.eventId,
-        title: row.eventTitle,
-        // The recommendation DTO carries no publisher source; the draft card
-        // falls back to the event's sourceName once the draft is loaded.
-        source: '',
-        status: 'approved',
-      },
-    }));
+    setPicks((prev) => {
+      // AI sections accept MULTIPLE stories; never add the same event twice.
+      const list = prev[functionId] ?? [];
+      if (list.some((pick) => pick.eventId === row.eventId)) return prev;
+      return {
+        ...prev,
+        [functionId]: [
+          ...list,
+          {
+            judgementId: row.id,
+            eventId: row.eventId,
+            title: row.eventTitle,
+            // The recommendation DTO carries no publisher source; the draft card
+            // falls back to the event's sourceName once the draft is loaded.
+            source: '',
+            status: 'approved',
+          },
+        ],
+      };
+    });
   };
 
   const onReject = async (judgementId, reason) => {
     const res = await reject.mutateAsync({ id: judgementId, reason });
     // Drop any pick that referenced this judgement (normally none).
     setPicks((prev) => {
-      const next = { ...prev };
-      for (const [fn, p] of Object.entries(next)) {
-        if (p.judgementId === judgementId) delete next[fn];
+      const next: Record<string, SectionPick[]> = {};
+      for (const [fn, list] of Object.entries(prev)) {
+        const kept = list.filter((p) => p.judgementId !== judgementId);
+        if (kept.length) next[fn] = kept;
       }
       return next;
     });
@@ -1090,22 +1103,30 @@ export default function PulseWizard() {
   };
 
   const onPickOwn = (functionId, story) => {
-    setPicks((prev) => ({
-      ...prev,
-      [functionId]: {
-        judgementId: null,
-        eventId: story.id,
-        title: story.title,
-        source: story.sourceName || '',
-        status: 'approved',
-        manual: true,
-      },
-    }));
+    setPicks((prev) => {
+      const list = prev[functionId] ?? [];
+      if (list.some((pick) => pick.eventId === story.id)) return prev;
+      return {
+        ...prev,
+        [functionId]: [
+          ...list,
+          {
+            judgementId: null,
+            eventId: story.id,
+            title: story.title,
+            source: story.sourceName || '',
+            status: 'approved',
+            manual: true,
+          },
+        ],
+      };
+    });
   };
 
   // ── Step 2 ──────────────────────────────────────────────────────────────────
   const approvedPairs = useMemo(
-    () => Object.entries(picks).map(([fn, p]) => ({ functionId: Number(fn), ...p })),
+    () => Object.entries(picks).flatMap(([fn, list]) =>
+      list.map((p) => ({ functionId: Number(fn), ...p }))),
     [picks],
   );
 
@@ -1145,7 +1166,7 @@ export default function PulseWizard() {
   // Rows = manual sections not yet written + any AI section that ended empty.
   const writeRows = useMemo(() => {
     const manual = MANUAL_SECTIONS.filter((fn) => !writes[fn]);
-    const emptyAi = AI_SECTIONS.filter((fn) => !picks[fn]);
+    const emptyAi = AI_SECTIONS.filter((fn) => !picks[fn]?.length);
     return [...manual, ...emptyAi];
   }, [writes, picks]);
 
@@ -1248,7 +1269,8 @@ export default function PulseWizard() {
   };
 
   // ── Close with confirm if any selection exists ──────────────────────────────
-  const hasProgress = Object.keys(picks).length > 0 || Object.keys(writes).length > 0;
+  const hasProgress =
+    Object.values(picks).some((list) => list.length > 0) || Object.keys(writes).length > 0;
   const onClose = () => {
     if (hasProgress) setCloseConfirm(true);
     else router.push('/pulse');
@@ -1336,7 +1358,7 @@ export default function PulseWizard() {
                           : null
                   }
                   pickedIds={pickedJudgementIds}
-                  selected={picks[functionId] ?? null}
+                  selected={picks[functionId] ?? []}
                   onUse={(row) => onUse(functionId, row)}
                   onReject={onReject}
                   onPick={(fn, s) => onPickOwn(fn, s)}

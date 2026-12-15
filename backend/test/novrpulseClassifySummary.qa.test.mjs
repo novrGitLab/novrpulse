@@ -158,7 +158,7 @@ describe('QA real classifier -> summary (distinct-story coverage)', () => {
     assert.equal(s.status, 'completed');
   });
 
-  test('PARTIAL RECOVERY: one batch fails, the other succeeds -> partial with distinct failed count', async () => {
+  test('BATCH FALLBACK: a failed batch is recovered per story -> completed', async () => {
     let batchCalls = 0;
     const { result } = await runClassify(
       [evt('a'), evt('b'), evt('c'), evt('d')],
@@ -174,9 +174,9 @@ describe('QA real classifier -> summary (distinct-story coverage)', () => {
     );
     const s = summarizeClassification(result);
     assert.equal(s.candidates, 4);
-    assert.equal(s.classified, 2, 'first batch resolved');
-    assert.equal(s.failedStories, 2, 'second batch events unresolved');
-    assert.equal(s.status, 'partial');
+    assert.equal(s.classified, 4, 'the failed batch is recovered one story per call');
+    assert.equal(s.failedStories, 0, 'no story is left unresolved');
+    assert.equal(s.status, 'completed');
     // NO raw provider text anywhere in the summary.
     const blob = JSON.stringify(s);
     assert.equal(blob.includes('SECRET_PROVIDER_BODY'), false, 'raw provider message must not leak');

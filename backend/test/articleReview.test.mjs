@@ -4,7 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/utils/prisma.js';
 import { findNews, listNews } from '../src/services/publicNews.js';
 import { rejectedStories, restoreStory } from '../src/services/rejectedStories.js';
-import { generateArticle, saveArticle, articleInstructions } from '../src/services/articleReview.js';
+import {
+  generateArticle,
+  saveArticle,
+  articleInstructions,
+  normalizeGeneratedDraft,
+  reviewArticle,
+} from '../src/services/articleReview.js';
 import { validateSchema } from '@novr/ingest';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13,6 +19,32 @@ import { validateSchema } from '@novr/ingest';
 // headline/standfirst/sections for an insufficient source and `complete()` fails
 // schema validation with an LlmError instead of the clean Unprocessable.
 // ─────────────────────────────────────────────────────────────────────────────
+
+test('an empty LLM rewrite is normalized into a saveable two-section draft', () => {
+  const draft = normalizeGeneratedDraft(
+    { sufficient: false, headline: '', standfirst: '', sections: [] },
+    { title: 'Records audit at two libraries', summary: null },
+    'The libraries published an update to staff accounts. Access remains available to readers.',
+  );
+  assert.ok(draft.headline.length >= 8);
+  assert.ok(draft.standfirst.length >= 28);
+  assert.equal(draft.sections.length, 2);
+  assert.ok(draft.sections.every((section) => section.paragraphs.length > 0));
+});
+
+test('publisher overlap is a warning, not a blocking error', () => {
+  const evidence = 'The bank said it contained the incident and notified the regulator on Monday morning.';
+  const article = {
+    headline: 'Bank confirms security incident',
+    standfirst: 'The lender says it has contained the incident and notified its regulator.',
+    sections: [
+      { heading: 'What happened', paragraphs: [evidence] },
+      { heading: 'What it means', paragraphs: ['Customers should monitor their accounts for unusual activity and report it.'] },
+    ],
+  };
+  const { warnings } = reviewArticle(article, evidence);
+  assert.ok(warnings.some((warning) => /closely match/i.test(warning)));
+});
 
 test('the article prompt always requires all schema fields (even when sufficient is false)', () => {
   // The prompt must state the all-fields contract for sufficient=false …
@@ -25,7 +57,7 @@ test('the article prompt always requires all schema fields (even when sufficient
   assert.match(articleInstructions, /empty array for sections|empty sections/i, 'specifies empty sections');
 });
 
-test('an insufficient stub LLM yields a clean Unprocessable, not a schema LlmError', async () => {
+test('an insufficient source still saves a draft and reports a warning', async () => {
   // Shadow reviewRecord's query so the test needs no database. The row is a clean,
   // eligible, non-arrest record with no draft yet.
   const row = {
@@ -48,11 +80,16 @@ test('an insufficient stub LLM yields a clean Unprocessable, not a schema LlmErr
     sources: [],
   };
   const realFindFirst = prisma.npEvent?.findFirst;
-  prisma.npEvent = { ...(prisma.npEvent ?? {}), findFirst: async () => row };
+  const realUpdateMany = prisma.npEvent?.updateMany;
+  prisma.npEvent = {
+    ...(prisma.npEvent ?? {}),
+    findFirst: async () => row,
+    updateMany: async () => ({ count: 1 }),
+  };
   try {
     // The stub LLM's output MATCHES the JSON schema (all required keys present,
-    // empty values) with sufficient=false — exactly what the restored prompt asks
-    // for. It must therefore reach the clean `Unprocessable`.
+    // empty values) with sufficient=false. It must NOT block: a best-effort draft
+    // is saved and the insufficiency is surfaced as a warning.
     const output = { sufficient: false, headline: '', standfirst: '', sections: [] };
     assert.equal(validateSchema(output, {
       type: 'object',
@@ -66,21 +103,18 @@ test('an insufficient stub LLM yields a clean Unprocessable, not a schema LlmErr
       additionalProperties: false,
     }).ok, true, 'the insufficient output satisfies the schema');
 
-    await assert.rejects(
-      generateArticle('ev-insufficient', 0, {
-        evidence: async () => ({ text: 'x'.repeat(700), source: 'Fixture', url: 'https://example.org/a' }),
-        llm: () => ({ complete: async () => output }),
-      }),
-      (err) => {
-        assert.equal(err.statusCode, 422, 'a clean Unprocessable, not an LlmError');
-        assert.equal(err.message, 'The source does not support a complete story.');
-        assert.notEqual(err.name, 'LlmError');
-        return true;
-      },
+    const result = await generateArticle('ev-insufficient', 0, {
+      evidence: async () => ({ text: 'x'.repeat(700), source: 'Fixture', url: 'https://example.org/a' }),
+      llm: () => ({ complete: async () => output }),
+    });
+    assert.equal(result.version, 1);
+    assert.ok(
+      result.warnings.some((warning) => /source is thin/i.test(warning)),
+      `warns instead of blocking: ${JSON.stringify(result.warnings)}`,
     );
   } finally {
     if (realFindFirst === undefined) delete prisma.npEvent;
-    else prisma.npEvent = { ...prisma.npEvent, findFirst: realFindFirst };
+    else prisma.npEvent = { ...prisma.npEvent, findFirst: realFindFirst, updateMany: realUpdateMany };
   }
 });
 

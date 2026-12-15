@@ -6,8 +6,8 @@ import dotenv from 'dotenv';
 // is ever read; synthetic env is set BEFORE the config module import so the
 // frozen `config` snapshot reflects only the values below. No network, provider,
 // or database is touched.
-const DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
-const DEFAULT_CLASSIFY_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+const DEFAULT_MODEL = 'openai/gpt-oss-20b';
+const DEFAULT_CLASSIFY_MODEL = 'openai/gpt-oss-20b';
 
 const MANAGED = ['NODE_ENV', 'DATABASE_URL', 'JWT_SECRET', 'LOG_LEVEL', 'NP_BULK_MODEL', 'NP_FRONTIER_MODEL', 'NP_CLASSIFY_MODEL'];
 const saved = new Map(MANAGED.map((k) => [k, process.env[k]]));
@@ -46,7 +46,7 @@ async function loadConfig(bulkModel, frontierModel, classifyModel) {
 }
 
 describe('NovrPulse LLM config defaults', () => {
-  test('both tiers default to the public NVIDIA model slug when env is unset', async () => {
+  test('both tiers default to the Groq model slug when env is unset', async () => {
     const config = await loadConfig(undefined, undefined);
     assert.equal(config.novrpulse.llm.bulkModel, DEFAULT_MODEL);
     assert.equal(config.novrpulse.llm.frontierModel, DEFAULT_MODEL);
