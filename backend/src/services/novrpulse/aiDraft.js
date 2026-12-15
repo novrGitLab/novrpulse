@@ -466,10 +466,13 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
   assertConfigured();
 
   const primary = row.sources?.[0]?.rawDocument;
-  if (primary?.contentStatus === 'snippet_only') {
-    throw new AppError(422, 'Full article text is unavailable for this story; choose another source or add verified source text', undefined, 'SOURCE_FULL_TEXT_UNAVAILABLE');
-  }
-  const sourceBody = typeof primary?.body === 'string' ? primary.body : '';
+  const rawBody = typeof primary?.body === 'string' ? primary.body.trim() : '';
+  // OWNER DECISION: a snippet-only / short source no longer blocks the draft.
+  // The write flow is best-effort and the editor reviews the result. Fall back
+  // to the stored summary/context when the publisher body is missing, and carry
+  // an explicit warning so the UI can say the source is incomplete.
+  const sourceIncomplete = primary?.contentStatus === 'snippet_only' || !rawBody;
+  const sourceBody = rawBody || [row.title, row.summary, row.whatItMeans].filter(Boolean).join('\n\n');
   const sourceName = primary?.publisherName || primary?.source?.name || null;
 
   const client = llm || getLlm();
@@ -504,6 +507,7 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
   const names = checkRewriteNames(functionId, result);
 
   const warnings = [
+    ...(sourceIncomplete ? ['source_incomplete'] : []),
     ...(tooClose ? ['too_close_to_source'] : []),
     ...(names ? ['names_individual'] : []),
   ];
@@ -526,6 +530,7 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
   const detail = {
     overlapMaxRun: overlap.maxRun,
     overlapWindows: overlap.sharedWindows,
+    ...(sourceIncomplete ? { sourceIncomplete: true } : {}),
     ...(regenerated ? { regenerated: true } : {}),
     ...(tooClose ? { warning: 'too_close_to_source' } : {}),
     ...(names ? { warning: 'names_individual', leaked: names.leaked } : {}),
