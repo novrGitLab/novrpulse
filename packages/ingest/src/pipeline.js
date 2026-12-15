@@ -280,17 +280,33 @@ export async function collectSource(source, opts = {}) {
 
   const options = resolveFullTextOptions(fullTextFetch);
   const budget = fullTextBudget ?? createFetchBudget(options.maxPerRun);
-  // A fixed provider API endpoint never fetches an article page.
-  const isSearch = providerApi || parsed.noFullText === true || source.noFullText === true;
-  const items = options.enabled && !isSearch && parsed.enrich !== false && source.enrich !== false && !source.paywall && ![source.licence, source.licenceStatus].some(v => String(v).toLowerCase() === 'denied')
-    ? await enrichItemsFullText(fresh, { fetch: fetchImpl, logger, options, budget, publisherUrl: source.url || source.feedUrl })
+  // NewsCatcher remains snippet-only. Brave uses the guarded shared extractor.
+  const brave = (() => { try { const u = new URL(source.feedUrl); return u.origin === 'https://api.search.brave.com' && u.pathname === '/res/v1/web/search'; } catch { return false; } })();
+  const isSearch = (providerApi && !brave) || (!brave && (parsed.noFullText === true || source.noFullText === true));
+  const enriched = options.enabled && !isSearch && parsed.enrich !== false && source.enrich !== false && !source.paywall && ![source.licence, source.licenceStatus].some(v => String(v).toLowerCase() === 'denied')
+    ? await enrichItemsFullText(fresh, { fetch: fetchImpl, logger, options, budget, publisherUrl: brave ? undefined : (source.url || source.feedUrl) })
     : fresh;
-  logger?.info?.({ sourceId: source.id, itemCount: fresh.length, totalSeen, newestAt }, 'source ok');
+  const items = brave ? enriched
+    .map(item => ({ ...item,
+      publisherName: item.publisherName || (() => { try { return new URL(item.link).hostname.replace(/^www\./, ''); } catch { return null; } })(),
+      contentStatus: item.contentStatus || 'snippet_only',
+    }))
+    // Brave is a DISCOVERY source: if the article body could not be extracted
+    // (403/JS-only/paywall/timeout), a one-sentence snippet is not a usable
+    // story, so it is DROPPED rather than stored as `snippet_only`. Only items
+    // whose full text was pulled (materially longer than the snippet) survive.
+    .filter(item => item.contentStatus !== 'snippet_only')
+    : enriched;
+  const droppedSnippetOnly = brave ? enriched.length - items.length : 0;
+  logger?.info?.(
+    { sourceId: source.id, itemCount: items.length, totalSeen, newestAt, ...(droppedSnippetOnly ? { droppedSnippetOnly } : {}) },
+    'source ok',
+  );
   return {
     ...base,
     ok: true,
     status: 'ok',
-    itemCount: fresh.length,
+    itemCount: items.length,
     totalSeen,
     newestAt,
     items,

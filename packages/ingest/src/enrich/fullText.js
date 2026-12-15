@@ -179,7 +179,7 @@ export async function enrichItemFullText(item, { fetch, logger, cfg, budget, pub
   try {
     const allowedHost = publisherUrl ? new URL(publisherUrl).hostname.toLowerCase().replace(/^www\./,'') : undefined;
     if (allowedHost && new URL(item.link).hostname.toLowerCase().replace(/^www\./,'') !== allowedHost) return item;
-    const res = await fetch(item.link, { logger, label: 'full-text', allowedHost, maxAttempts: 1 });
+    const res = await fetch(item.link, { logger, label: 'full-text', allowedHost, timeoutMs: 30_000, maxAttempts: 2 });
     candidate = readableBodyOf(res.body, gates.minFetchedChars);
   } catch (err) {
     logger?.debug?.({ link: item.link, message: err?.message }, 'full-text fetch failed');
@@ -206,6 +206,7 @@ export async function enrichItemFullText(item, { fetch, logger, cfg, budget, pub
   return {
     ...item,
     content: stored,
+    contentStatus: 'full_text',
     // Recompute after the swap: the stored body and the hash must stay in step.
     contentHash: contentHash({ link: item.link, title: item.title, publishedAt: item.publishedAt }),
   };
