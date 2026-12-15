@@ -596,3 +596,59 @@ describe('dedup — incident anchors: same incident, different wording blocks', ()
     assert.equal(titlesBlock('Huawei warns Nigerian businesses of AI-driven cyberattacks', 'Zimbabwe Cabinet Approves National AI Charter'), false);
   });
 });
+
+// -----------------------------------------------------------------------------
+// Candidate-volume bound (option A): an anchor-heavy window must NOT explode.
+// ~40 immigration/passport headlines that all share the anchor group would
+// otherwise form C(40,2)=780 pairs; the per-event + global cap must bound it.
+// -----------------------------------------------------------------------------
+
+describe('dedup — candidate volume is bounded (per-event cap + global cap)', () => {
+  const words = ['Hackers', 'Breach', 'Leak', 'Flaw', 'Attack', 'Exposure', 'Database', 'Records', 'Travellers', 'Officials', 'Passport', 'Immigration', 'NIS', 'Visa', 'Service', 'Portal', 'System', 'Network', 'Agency', 'Ministry'];
+
+  function denseImmigrationSet(n) {
+    const events = [];
+    for (let i = 0; i < n; i += 1) {
+      // Each headline mentions "immigration" or "passport" (the anchor) plus a
+      // rotating set of filler words, so many pairs share the anchor group.
+      const a = words[i % words.length];
+      const b = words[(i * 3 + 1) % words.length];
+      const anchor = i % 2 === 0 ? 'Immigration' : 'Passport';
+      events.push(event({ id: `im-${String(i).padStart(2, '0')}`, title: `Nigeria ${anchor} ${a} ${b} breach exposes records` }));
+    }
+    return events;
+  }
+
+  test('bounded within maxCandidates and maxPairsPerEvent, and deterministic', async () => {
+    const seed = denseImmigrationSet(40);
+    await withPrisma(makeStore(seed), async () => {
+      const opts = { eventIds: seed.map((e) => e.id), maxPairsPerEvent: 3, maxCandidates: 60 };
+      const pairs = await findCandidatePairs(opts);
+      // Bounded, not the full cross-product.
+      assert.ok(pairs.length <= 60, `expected <=60 pairs, got ${pairs.length}`);
+      // No single event participates in more than the per-event cap.
+      const perEvent = new Map();
+      for (const p of pairs) {
+        perEvent.set(p.a.id, (perEvent.get(p.a.id) ?? 0) + 1);
+        perEvent.set(p.b.id, (perEvent.get(p.b.id) ?? 0) + 1);
+      }
+      for (const [, count] of perEvent) assert.ok(count <= 3, `an event exceeded the per-event cap: ${count}`);
+      // Deterministic: the same inputs yield the same selection.
+      const again = await findCandidatePairs(opts);
+      assert.deepEqual(again.map((p) => p.subjectKey), pairs.map((p) => p.subjectKey));
+    });
+  });
+
+  test('the reported event still becomes a candidate with a real sibling', async () => {
+    const seed = [
+      event({ id: 'target', title: "Cyberattack on Nigeria's visa system exposes Indian officials' visa records" }),
+      event({ id: 'sib', title: 'Nigeria immigration system breach: What happened and what travellers need to know' }),
+      ...denseImmigrationSet(20),
+    ];
+    await withPrisma(makeStore(seed), async () => {
+      const pairs = await findCandidatePairs({ eventIds: seed.map((e) => e.id), maxCandidates: 60 });
+      const hasTarget = pairs.some((p) => p.a.id === 'target' || p.b.id === 'target');
+      assert.ok(hasTarget, 'the reported event should still be among the bounded candidates');
+    });
+  });
+});

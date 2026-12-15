@@ -35,6 +35,17 @@ export const DEDUP_PROMPT_VERSION = 'dedup@1.0.0';
 const DEFAULT_MAX_AGE_DAYS = 3;
 const DEFAULT_MAX_EVENTS = 500;
 
+/**
+ * Candidate-volume bounds (option A). The incident-anchor rule can, on a busy
+ * window, pair one anchor-heavy story with ~all its siblings (an O(n²) fan-out).
+ * To keep review and the bounded LLM stage sane we:
+ *   1. keep only each event's best `MAX_PAIRS_PER_EVENT` partners (by score), and
+ *   2. cap the whole candidate list at `MAX_CANDIDATES`.
+ * An event's own best few matches are preserved; the global cross-product is not.
+ */
+const MAX_PAIRS_PER_EVENT = 3;
+const MAX_CANDIDATES = 60;
+
 /** Minimum shared significant tokens, as a fraction of the SHORTER title. */
 const TITLE_OVERLAP_RATIO = 0.6;
 /** How many leading tokens define the "same opening" signal. */
@@ -226,11 +237,12 @@ export function titlesBlock(titleA, titleB) {
   // ANCHOR RULE — a shared INCIDENT ANCHOR GROUP makes the pair a Stage-A
   // candidate even when the surrounding wording differs and even when the
   // distinctive-shared-token count is below the generic threshold (e.g.
-  // "Cyberattack on Nigeria's visa system…" vs "Nigeria Immigration Breach…",
-  // where one says "visa" and the other "immigration" — both the same group).
-  // This only BLOCKS: the Stage-B LLM decides same-story vs distinct, and
-  // grouping still requires human accept. Checked BEFORE the distinctive-token
-  // early return so anchor-only cases reach Stage B instead of being dropped.
+  // "Cyberattack on Nigeria's visa system…" vs "Nigeria Immigration Breach…").
+  // NOTE: this is the v1 anchor rule. On a 7-day window it can surface O(n²)
+  // pairs (≈90 immigration headlines share the anchor). Candidate VOLUME must
+  // be bounded in findCandidatePairs (cap per event + rank) before this is
+  // shipped — see the follow-up. This only BLOCKS: Stage B decides same-story
+  // vs distinct, and grouping still requires human accept.
   const groupsA = anchorGroupsOf(a);
   if (groupsA.size) {
     const groupsB = anchorGroupsOf(b);
@@ -272,6 +284,46 @@ export function regionTimeBlock(a, b) {
 }
 
 /**
+ * Rank one candidate pair 0..1 so a capped selection keeps the BEST matches.
+ * Combines:
+ *   - lexical overlap: shared DISTINCTIVE tokens over the shorter title's
+ *     distinctive tokens (a genuine rewording scores high; a bare anchor or
+ *     generic overlap scores low),
+ *   - anchor affinity: a shared incident-anchor group adds a little,
+ *   - recency: fresher pairs rank higher (newer of the two, capped at 3 days).
+ * Deterministic for a given pair, so selection is reproducible across runs.
+ *
+ * @param {object} a
+ * @param {object} b
+ * @returns {number}
+ */
+export function pairScore(a, b) {
+  const ta = normaliseTitleTokens(a.title).filter((t) => !GENERIC_TOKENS.has(t));
+  const tb = normaliseTitleTokens(b.title).filter((t) => !GENERIC_TOKENS.has(t));
+  const setB = new Set(tb);
+  const sharedDistinctive = ta.filter((t) => setB.has(t));
+  const denom = Math.max(1, Math.min(ta.length, tb.length));
+  const overlap = sharedDistinctive.length / denom;
+
+  // Anchor affinity: 1 when both touch the same incident-anchor group.
+  const ga = anchorGroupsOf(normaliseTitleTokens(a.title));
+  const gb = anchorGroupsOf(normaliseTitleTokens(b.title));
+  let anchor = 0;
+  for (const g of ga) if (gb.has(g)) { anchor = 1; break; }
+
+  // Recency: 1.0 for the freshest, decaying to 0 at 3 days.
+  const now = Date.now();
+  const newest = Math.max(
+    a.publishedAt instanceof Date ? a.publishedAt.getTime() : 0,
+    b.publishedAt instanceof Date ? b.publishedAt.getTime() : 0,
+  );
+  const ageDays = newest ? Math.max(0, (now - newest) / 86_400_000) : 3;
+  const recency = Math.max(0, 1 - ageDays / 3);
+
+  return 0.6 * overlap + 0.25 * anchor + 0.15 * recency;
+}
+
+/**
  * Build the stable, order-independent subject key for an unordered pair.
  * Ids are sorted so `dedup:23|9f` is the same key whichever order the pair is
  * discovered in.
@@ -304,10 +356,12 @@ function orderPair(a, b) {
  * @param {Date|string} [opts.since]       lower bound on publishedAt (default: now - maxAgeDays)
  * @param {number} [opts.maxAgeDays=3]     window size when `since` is omitted
  * @param {number} [opts.maxEvents=500]    hard cap on events scanned
+ * @param {number} [opts.maxPairsPerEvent=3] keep each event's best N partners
+ * @param {number} [opts.maxCandidates=60]   global cap on emitted candidates
  * @param {string[]} [opts.eventIds]       restrict to these event ids (tests)
  * @returns {Promise<Array<{subjectKey:string, a:object, b:object}>>}
  */
-export async function findCandidatePairs({ since, maxAgeDays = DEFAULT_MAX_AGE_DAYS, maxEvents = DEFAULT_MAX_EVENTS, eventIds } = {}) {
+export async function findCandidatePairs({ since, maxAgeDays = DEFAULT_MAX_AGE_DAYS, maxEvents = DEFAULT_MAX_EVENTS, maxPairsPerEvent = MAX_PAIRS_PER_EVENT, maxCandidates = MAX_CANDIDATES, eventIds } = {}) {
   const lowerBound = since
     ? new Date(since)
     : new Date(Date.now() - maxAgeDays * 24 * 3_600_000);
@@ -369,7 +423,30 @@ export async function findCandidatePairs({ since, maxAgeDays = DEFAULT_MAX_AGE_D
   });
   for (const row of existing) byKey.delete(row.subjectKey);
 
-  return [...byKey.values()];
+  // ── Bound the candidate volume (option A) ──────────────────────────────────
+  // Score every remaining pair, keep each event's best `maxPairsPerEvent`
+  // partners (so one anchor-heavy story cannot pair with ~everything), then
+  // take the top `maxCandidates` overall. Selection is deterministic.
+  const scored = [...byKey.values()].map((p) => ({ ...p, score: pairScore(p.a, p.b) }));
+  // Stable order first (subjectKey asc), then by score desc — deterministic.
+  scored.sort((x, y) => (y.score - x.score) || (x.subjectKey < y.subjectKey ? -1 : x.subjectKey > y.subjectKey ? 1 : 0));
+
+  const perEventCount = new Map();
+  const bounded = [];
+  for (const p of scored) {
+    if (bounded.length >= maxCandidates) break;
+    const ca = perEventCount.get(p.a.id) ?? 0;
+    const cb = perEventCount.get(p.b.id) ?? 0;
+    if (ca >= maxPairsPerEvent || cb >= maxPairsPerEvent) continue;
+    perEventCount.set(p.a.id, ca + 1);
+    perEventCount.set(p.b.id, cb + 1);
+    bounded.push(p);
+  }
+
+  // Return without the internal `score` field, in subject-key order for
+  // stability (matching the prior contract).
+  bounded.sort((x, y) => (x.subjectKey < y.subjectKey ? -1 : x.subjectKey > y.subjectKey ? 1 : 0));
+  return bounded.map(({ subjectKey, a, b }) => ({ subjectKey, a, b }));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
