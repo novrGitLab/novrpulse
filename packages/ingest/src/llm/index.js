@@ -287,9 +287,12 @@ export function createLlm(config) {
    * Shape one structured `complete()` call's per-call log record.
    * Usage is omitted (never fabricated) when the provider does not report it.
    */
-  function logRecord({ model, tier, attempt, startedAt, fallback, finishReason, usage }) {
+  function logRecord({ model, tier, attempt, startedAt, fallback, finishReason, usage, targetProvider }) {
     const record = {
-      provider,
+      // Report the ACTUAL transport/provider that served this call, not the
+      // static configured label: a Cloudflare tier logs "cloudflare", a
+      // per-tier fallback logs its own provider, etc.
+      provider: targetProvider || provider,
       model,
       tier,
       attempt,
@@ -336,7 +339,7 @@ export function createLlm(config) {
       }
       const { ok, errors } = validateSchema(parsed, schema);
       if (!ok) throw new LlmError(`LLM output failed schema: ${errors.join('; ')}`, { raw: text, retryableOutput: true });
-      logRecord({ model, tier, attempt, startedAt, fallback: Boolean(target.fallback), finishReason: null, usage: undefined });
+      logRecord({ model, tier, attempt, startedAt, fallback: Boolean(target.fallback), finishReason: null, usage: undefined, targetProvider: target.provider || 'cloudflare' });
       return parsed;
     }
 
@@ -378,6 +381,7 @@ export function createLlm(config) {
       fallback: Boolean(target.fallback),
       finishReason: res.choices?.[0]?.finish_reason,
       usage: usageOf(res),
+      targetProvider: target.provider,
     });
     return parsed;
   }
@@ -398,7 +402,7 @@ export function createLlm(config) {
     // bad baseUrl fails fast with its own error instead of being re-wrapped as a
     // transient request failure and retried. A Cloudflare tier has no OpenAI
     // client to construct, so it is skipped here.
-    const primary = { baseUrl: r.baseUrl, apiKey: r.apiKey, cf: r.cloudflare, fallback: false };
+    const primary = { baseUrl: r.baseUrl, apiKey: r.apiKey, cf: r.cloudflare, fallback: false, provider: r.provider };
     if (!r.cloudflare) await getClient(primary);
 
     const maxAttempts = config.maxAttempts ?? 3;
@@ -434,7 +438,7 @@ export function createLlm(config) {
         { tier, fromProvider: r.provider, toModel: fb.model, reason: lastErr?.message },
         'LLM tier exhausted; trying per-tier provider fallback',
       );
-      const fbTarget = { baseUrl: fb.baseUrl, apiKey: fb.apiKey, cf: fb.cloudflare, fallback: true };
+      const fbTarget = { baseUrl: fb.baseUrl, apiKey: fb.apiKey, cf: fb.cloudflare, fallback: true, provider: fb.provider || 'fallback' };
       try {
         if (!fb.cloudflare) await getClient(fbTarget);
         return await requestOnce({
@@ -476,6 +480,7 @@ export function createLlm(config) {
             // case the OpenAI path is used (no cross-provider Cf→OpenAI hop).
             cf: config.fallbackBaseUrl ? null : r.cloudflare,
             fallback: true,
+            provider: config.fallbackBaseUrl ? 'fallback' : r.provider,
           },
           system,
           prompt,
