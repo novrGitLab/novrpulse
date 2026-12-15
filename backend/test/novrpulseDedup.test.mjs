@@ -559,3 +559,40 @@ describe('dedup â€” integration with the ledger', () => {
     });
   });
 });
+
+// -----------------------------------------------------------------------------
+// Incident-anchor blocking — same story told with different institutional words
+// (the immigration/passport/visa breach that fragmented into 5 events).
+// -----------------------------------------------------------------------------
+
+describe('dedup — incident anchors: same incident, different wording blocks', () => {
+  const VISA = "Cyberattack on Nigeria's visa system exposes Indian officials' visa records";
+  const PASS = "Nigeria Immigration Breach: Is Your Passport Data At Risk?";
+  const SYS = 'Nigeria immigration system breach: What happened and what travellers need to know';
+  const FG = 'FG Says "No Cause for Alarm" over Rumours of Fresh Immigration Data Breach';
+
+  test('visa + passport breaches of the same system block (shared immigration group)', () => {
+    assert.equal(titlesBlock(VISA, PASS), true);
+    assert.equal(titlesBlock(VISA, SYS), true);
+    assert.equal(titlesBlock(VISA, FG), true);
+    assert.equal(titlesBlock(PASS, SYS), true);
+    assert.equal(titlesBlock(PASS, FG), true);
+    assert.equal(titlesBlock(SYS, FG), true);
+  });
+
+  test('different regulators are NOT the same incident (CBN vs NCC do not block)', () => {
+    assert.equal(titlesBlock('CBN raises interest rate to 27.5 percent', 'NCC gives telcos a 20-day ultimatum'), false);
+    assert.equal(titlesBlock('NITDA opens applications for digital literacy programme', 'NCC gives telcos a 20-day ultimatum'), false);
+    assert.equal(titlesBlock('NDPC issues an advisory telling Nigerian banks to appoint DPOs', 'CBN raises interest rate to 27.5 percent'), false);
+  });
+
+  test('same institution but plausibly different events still becomes a candidate (Stage B decides)', () => {
+    // Sharing an anchor is only a cheap BLOCK — the LLM decides same-story vs distinct.
+    assert.equal(titlesBlock('CBN raises interest rate to 27.5 percent', 'CBN issues new cybersecurity directive for banks'), true);
+  });
+
+  test('topic-only overlap still does not block (unchanged generic rule)', () => {
+    assert.equal(titlesBlock('Apple reports outages affecting iCloud Mail', 'Google announces a new Pixel phone'), false);
+    assert.equal(titlesBlock('Huawei warns Nigerian businesses of AI-driven cyberattacks', 'Zimbabwe Cabinet Approves National AI Charter'), false);
+  });
+});

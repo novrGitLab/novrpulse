@@ -89,6 +89,66 @@ const GENERIC_TOKENS = new Set([
 ]);
 
 /**
+ * INCIDENT ANCHOR GROUPS — narrow sets of related terms that name a SPECIFIC
+ * institution, system or subject within Nigerian cyber news. Unlike
+ * GENERIC_TOKENS (which denote a topic), two headlines that each mention a term
+ * from the SAME group are very likely describing the SAME incident ("the
+ * immigration system", "the passport database", "a visa breach") even when each
+ * uses a different word for it — e.g. "visa system" vs "immigration breach" vs
+ * "passport data".
+ *
+ * These are used ONLY as a Stage-A blocking signal: a shared anchor GROUP makes
+ * a pair a CANDIDATE, which the Stage-B LLM then confirms as same-story or
+ * distinct. They never merge anything on their own, so a false candidate costs
+ * one bounded LLM judgement, never a wrong grouping. Terms are deliberately
+ * institutional/system names, not generic security nouns.
+ */
+export const INCIDENT_ANCHOR_GROUPS = Object.freeze([
+  // The immigration / passport / visa family — one incident told with different
+  // words for the same system.
+  ['immigration', 'passports', 'passport', 'visa', 'visas', 'nis'],
+  // Data-protection regulators of the same domain.
+  ['ndpc', 'nitda', 'ngcert'],
+  // Each bank/telecom/finance regulator is its OWN group: two different
+  // institutions are NOT the same incident merely for being regulators.
+  ['cbn'],
+  ['ncc'],
+  ['efcc'],
+  ['nimb'],
+  ['nipost'],
+  ['firs'],
+  ['cscs'],
+  ['nnpc'],
+  ['nexim'],
+  ['bvn'],
+  ['nin'],
+]);
+
+/** Flat set of every anchor term (for tests / diagnostics). */
+export const INCIDENT_ANCHORS = new Set(INCIDENT_ANCHOR_GROUPS.flat());
+
+/** Map each anchor term to a stable group index. */
+const ANCHOR_GROUP_OF = new Map();
+INCIDENT_ANCHOR_GROUPS.forEach((terms, index) => terms.forEach((t) => ANCHOR_GROUP_OF.set(t, index)));
+
+/**
+ * The set of anchor-group indices a title touches. Two titles "share an anchor
+ * group" when these sets intersect (e.g. one says "visa", the other
+ * "immigration" — both group 0).
+ * @param {string[]} tokens
+ * @returns {Set<number>}
+ */
+function anchorGroupsOf(tokens) {
+  const groups = new Set();
+  for (const t of tokens) {
+    const g = ANCHOR_GROUP_OF.get(t);
+    if (g !== undefined) groups.add(g);
+  }
+  return groups;
+}
+
+
+/**
  * Normalise a title to significant tokens.
  * Lowercase, strip punctuation (keep alphanumerics), split, drop stopwords and
  * single-character noise, de-duplicate while preserving order.
@@ -162,6 +222,20 @@ export function titlesBlock(titleA, titleB) {
 
   const setB = new Set(b);
   const shared = a.filter((t) => setB.has(t));
+
+  // ANCHOR RULE — a shared INCIDENT ANCHOR GROUP makes the pair a Stage-A
+  // candidate even when the surrounding wording differs and even when the
+  // distinctive-shared-token count is below the generic threshold (e.g.
+  // "Cyberattack on Nigeria's visa system…" vs "Nigeria Immigration Breach…",
+  // where one says "visa" and the other "immigration" — both the same group).
+  // This only BLOCKS: the Stage-B LLM decides same-story vs distinct, and
+  // grouping still requires human accept. Checked BEFORE the distinctive-token
+  // early return so anchor-only cases reach Stage B instead of being dropped.
+  const groupsA = anchorGroupsOf(a);
+  if (groupsA.size) {
+    const groupsB = anchorGroupsOf(b);
+    for (const g of groupsA) if (groupsB.has(g)) return true;
+  }
 
   // FIX 3 — require an independent core of distinctive shared tokens.
   const distinctiveShared = shared.filter((t) => !GENERIC_TOKENS.has(t));
