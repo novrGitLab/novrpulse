@@ -124,10 +124,12 @@ Then open **http://localhost:5173**.
 
 ## Daily collection schedule
 
-NovrPulse collection runs **daily at 05:00 UTC (06:00 WAT)** via a Vercel cron
-entry in `vercel.json` that hits `POST /api/pulse/collect/run`. Vercel cron
-schedules are always **UTC** (this repo has no WAT conversion), so 05:00 UTC is
-the 06:00 West Africa Time slot.
+NovrPulse collection runs **daily at 11:00** on the production host cron that hits
+`POST /api/pulse/collect/run`. The VPS scheduler is a **host crontab** (the Vercel
+cron is disabled — `vercel.json` sets `deploymentEnabled: false`), and cron uses
+the **host timezone**: the VPS is Europe/Berlin, so `0 11 * * *` is 11:00 Berlin
+time (10:00 UTC / 11:00 WAT in winter, 09:00 UTC in summer). Pin the run to a
+specific UTC hour by changing the host timezone if needed.
 
 The endpoint is guarded fail-closed by exactly one rule: it accepts
 

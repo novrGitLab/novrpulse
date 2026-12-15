@@ -115,7 +115,7 @@ gated) · ❌ not built.
 - **Enforcement:** ✅ matches the built pipeline (Wire → AI (dedup; recommender planned)
   → reviewer accept/write → defamation gates at creation).
 - **Contracts:** scaffold `'07'`.
-- **Schedule:** collection runs daily 05:00 UTC (06:00 WAT) via Vercel cron → `/api/pulse/collect/run`.
+- **Schedule:** collection runs daily 11:00 (host cron; the VPS is Europe/Berlin, so 11:00 local) → `/api/pulse/collect/run`.
 
 ---
 

@@ -287,18 +287,21 @@ The daily briefing collection is `POST /api/pulse/collect/run`, guarded by the
 crontab -e
 ```
 
-Add (05:00 UTC daily):
+Add (11:00 daily):
 
 ```cron
-# NovrPulse daily collection — 05:00 UTC
-0 5 * * * curl -fsS -X POST -H "Authorization: Bearer $NP_COLLECT_CRON_SECRET" http://127.0.0.1/api/pulse/collect/run >> /var/log/novr-collect.log 2>&1
+# NovrPulse daily collection — 11:00 (server time). NB: cron uses the host
+# timezone; this VPS is Europe/Berlin, so 11:00 Berlin = 10:00 UTC / 11:00 WAT
+# in winter and 09:00 UTC in summer. Change the host timezone if you need the
+# run pinned to a specific UTC hour year-round.
+0 11 * * * curl -fsS -X POST -H "Authorization: Bearer $NP_COLLECT_CRON_SECRET" http://127.0.0.1/api/pulse/collect/run >> /var/log/novr-collect.log 2>&1
 ```
 
 Cron does not read `.env`; source the secret from the file first (or hardcode the
 secret in the crontab, which is only readable by the `deploy` user):
 
 ```cron
-0 5 * * * set -a; . /home/deploy/novr/novrcampaign/.env; set +a; curl -fsS -X POST -H "Authorization: Bearer $NP_COLLECT_CRON_SECRET" http://127.0.0.1/api/pulse/collect/run >> /var/log/novr-collect.log 2>&1
+0 11 * * * set -a; . /home/deploy/novr/novrcampaign/.env; set +a; curl -fsS -X POST -H "Authorization: Bearer $NP_COLLECT_CRON_SECRET" http://127.0.0.1/api/pulse/collect/run >> /var/log/novr-collect.log 2>&1
 ```
 
 ### Retention purge (10 minutes after collection)
@@ -311,7 +314,7 @@ published briefing keeps its source citations. It is DRY-RUN by default; the cro
 line below passes `dryRun:false` explicitly.
 
 ```cron
-10 5 * * * set -a; . /home/deploy/novr/novrcampaign/.env; set +a; curl -fsS -X POST -H "Content-Type: application/json" -H "Authorization: Bearer $NP_COLLECT_CRON_SECRET" -d '{"retentionDays":1,"dryRun":false}' http://127.0.0.1/api/pulse/maintenance/purge >> /var/log/novr-collect.log 2>&1
+10 11 * * * set -a; . /home/deploy/novr/novrcampaign/.env; set +a; curl -fsS -X POST -H "Content-Type: application/json" -H "Authorization: Bearer $NP_COLLECT_CRON_SECRET" -d '{"retentionDays":1,"dryRun":false}' http://127.0.0.1/api/pulse/maintenance/purge >> /var/log/novr-collect.log 2>&1
 ```
 
 The log lands in `/var/log/novr-collect.log`; verify a run by tailing it after the
