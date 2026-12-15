@@ -156,3 +156,48 @@ describe('llm: Cloudflare Workers AI transport', () => {
     );
   });
 });
+
+// -----------------------------------------------------------------------------
+// Per-tier provider routing: bulk ? Cloudflare, frontier ? NVIDIA (OpenAI SDK).
+// Proves the split that offloads drafting from the bulk quota.
+// -----------------------------------------------------------------------------
+
+describe('llm: per-tier provider routing', () => {
+  test('bulk resolves to Cloudflare while frontier resolves to a different provider/model', async () => {
+    const cfCalls = [];
+    globalThis.fetch = async (url, init) => {
+      cfCalls.push({ url, init });
+      return okCloudflare(JSON.stringify({ via: 'cloudflare' }));
+    };
+
+    const llm = createLlm({
+      apiKey: 'top',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      bulkModel: 'openai/gpt-oss-20b',
+      frontierModel: 'openai/gpt-oss-20b',
+      maxAttempts: 1,
+      cloudflare: { accountId: 'acct', apiToken: 'tok' },
+      tiers: {
+        bulk: { provider: 'cloudflare', cloudflare: { accountId: 'acct', apiToken: 'tok' }, model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+        frontier: { provider: 'nvidia', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey: 'nv', model: 'qwen/qwen4-35b-a3b' },
+      },
+    });
+
+    // Bulk ? Cloudflare REST endpoint (global fetch mock).
+    const bulk = await llm.complete({ tier: 'bulk', system: 's', prompt: 'p', schema: { type: 'object' } });
+    assert.deepEqual(bulk, { via: 'cloudflare' });
+    assert.equal(cfCalls.length, 1);
+    assert.match(cfCalls[0].url, /api\.cloudflare\.com\/client\/v4\/accounts\/acct\/ai\/run\/@cf\/meta\/llama-3\.3-70b-instruct-fp8-fast$/);
+
+    // The accessor reflects per-tier models.
+    assert.equal(llm.model('bulk'), '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    assert.equal(llm.model('frontier'), 'qwen/qwen4-35b-a3b');
+  });
+
+  test('a frontier tier WITHOUT a provider override still uses Cloudflare when top-level CF is set', async () => {
+    globalThis.fetch = async () => okCloudflare(JSON.stringify({ ok: true }));
+    const llm = createLlm(baseConfig({ frontierModel: 'openai/gpt-oss-20b' }));
+    const out = await llm.complete({ tier: 'frontier', system: 's', prompt: 'p', schema: { type: 'object' } });
+    assert.deepEqual(out, { ok: true });
+  });
+});

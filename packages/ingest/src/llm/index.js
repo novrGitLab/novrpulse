@@ -134,18 +134,56 @@ export function createLlm(config) {
   const provider = config.provider || 'openai-compatible';
   const jsonMode = config.jsonMode !== false; // default true
 
-  // Cloudflare Workers AI transport (optional). When both fields are present,
-  // calls go to `/ai/run/{model}`; otherwise the OpenAI SDK path is unchanged.
-  const cf = config.cloudflare?.accountId && config.cloudflare?.apiToken ? config.cloudflare : null;
-  const cfBaseUrl = cf ? (cf.baseUrl || 'https://api.cloudflare.com').replace(/\/$/, '') : null;
+  // Per-tier provider overrides (optional). Each tier may route to its own
+  // provider/quota, e.g. bulk → Cloudflare and frontier → NVIDIA, so a busy
+  // bulk workload never exhausts the drafting quota (and vice-versa). An
+  // override is a partial `{ provider, baseUrl, apiKey, model, cloudflare }`;
+  // any field it omits falls back to the top-level config. No override = the
+  // single-provider behaviour is unchanged.
+  const tierOverrides = config.tiers && typeof config.tiers === 'object' ? config.tiers : {};
+
+  /**
+   * Resolve the effective transport for a tier: its override merged over the
+   * top-level defaults. Returns the model, baseUrl, apiKey, a Cloudflare config
+   * (only when that tier/provider is genuinely Cloudflare) and a stable key.
+   */
+  function resolveTier(tier) {
+    const o = (tierOverrides[tier] && typeof tierOverrides[tier] === 'object') ? tierOverrides[tier] : {};
+    const hasTopCf = Boolean(config.cloudflare?.accountId && config.cloudflare?.apiToken);
+    // The tier may name its own Cloudflare config explicitly, or inherit the
+    // top-level one. Top-level Cloudflare is used whenever credentials exist and
+    // the tier did not explicitly choose a different provider (preserves the
+    // original single-provider behaviour where top-level Cloudflare "just works").
+    const explicitProvider = o.provider; // undefined = inherit
+    const useInheritedCf = explicitProvider === undefined
+      ? hasTopCf
+      : explicitProvider === 'cloudflare' && hasTopCf;
+    const cfForTier = Object.prototype.hasOwnProperty.call(o, 'cloudflare')
+      ? (o.cloudflare?.accountId && o.cloudflare?.apiToken ? o.cloudflare : null)
+      : (useInheritedCf ? config.cloudflare : null);
+    const effProvider = explicitProvider || (cfForTier ? 'cloudflare' : provider);
+    return {
+      tier,
+      provider: effProvider,
+      model: o.model || tierModel[tier] || tierModel.bulk,
+      baseUrl: o.baseUrl ?? config.baseUrl,
+      apiKey: o.apiKey ?? config.apiKey,
+      cloudflare: cfForTier,
+    };
+  }
+
+  // Cloudflare Workers AI transport (optional), plus per-tier Cloudflare
+  // selection in `resolveTier`. When a tier resolves to Cloudflare, its calls
+  // go to `/ai/run/{model}`; otherwise the OpenAI SDK path is unchanged.
 
   /**
    * One Cloudflare Workers AI call for a single model. Returns the assistant
    * text (same contract as the OpenAI path) so the shared parse/schema logic
    * below is identical for both transports.
    */
-  async function cloudflareOnce({ model, system, prompt, maxTokens, signal }) {
-    const url = `${cfBaseUrl}/client/v4/accounts/${cf.accountId}/ai/run/${model}`;
+  async function cloudflareOnce({ cf, model, system, prompt, maxTokens, signal }) {
+    const base = (cf.baseUrl || 'https://api.cloudflare.com').replace(/\/$/, '');
+    const url = `${base}/client/v4/accounts/${cf.accountId}/ai/run/${model}`;
     let res;
     try {
       res = await fetch(url, {
@@ -271,11 +309,12 @@ export function createLlm(config) {
   async function requestOnce({ model, tier, target, system, prompt, schema, maxTokens, attempt, signal }) {
     const startedAt = Date.now();
 
-    // Cloudflare transport (when configured) short-circuits the OpenAI path.
-    // The SAME model string and the SAME parse/schema/retry logic below apply,
-    // so classification, drafting and the rewriter all share one code path.
-    if (cf) {
-      const text = await cloudflareOnce({ model, system, prompt, maxTokens, signal });
+    // Cloudflare transport (when this tier resolves to Cloudflare) short-circuits
+    // the OpenAI path. The SAME model string and the SAME parse/schema/retry
+    // logic below apply, so classification, drafting and the rewriter all share
+    // one code path — only the transport differs per tier.
+    if (target.cf) {
+      const text = await cloudflareOnce({ cf: target.cf, model, system, prompt, maxTokens, signal });
       let parsed;
       try {
         parsed = JSON.parse(extractJson(text));
@@ -335,15 +374,19 @@ export function createLlm(config) {
    * @returns {Promise<object>} validated parsed object
    */
   async function complete({ tier = 'bulk', system, prompt, schema, maxTokens, signal }) {
-    const model = tierModel[tier] ?? tierModel.bulk;
+    // Resolve the EFFECTIVE provider for this tier: a per-tier override (e.g.
+    // frontier → NVIDIA) merged over the top-level default (e.g. bulk →
+    // Cloudflare). Model/credentials/transport are all tier-scoped.
+    const r = resolveTier(tier);
+    const model = r.model;
     if (!model) throw new LlmError(`No model configured for tier "${tier}"`);
 
     // Validate and construct (or reuse) the client before the retry loop, so a
     // bad baseUrl fails fast with its own error instead of being re-wrapped as a
-    // transient request failure and retried. The Cloudflare transport has no
-    // OpenAI client to construct, so it is skipped here.
-    const primary = { baseUrl: config.baseUrl, apiKey: config.apiKey, fallback: false };
-    if (!cf) await getClient(primary);
+    // transient request failure and retried. A Cloudflare tier has no OpenAI
+    // client to construct, so it is skipped here.
+    const primary = { baseUrl: r.baseUrl, apiKey: r.apiKey, cf: r.cloudflare, fallback: false };
+    if (!r.cloudflare) await getClient(primary);
 
     const maxAttempts = config.maxAttempts ?? 3;
     let lastErr;
@@ -382,8 +425,12 @@ export function createLlm(config) {
           tier,
           target: {
             // `||` (not `??`): an empty-string override means "use the primary".
-            baseUrl: config.fallbackBaseUrl || config.baseUrl,
-            apiKey: config.fallbackApiKey || config.apiKey,
+            baseUrl: config.fallbackBaseUrl || r.baseUrl,
+            apiKey: config.fallbackApiKey || r.apiKey,
+            // A fallback keeps the tier's transport (Cloudflare stays Cloudflare)
+            // unless the operator points it at a different base URL, in which
+            // case the OpenAI path is used (no cross-provider Cf→OpenAI hop).
+            cf: config.fallbackBaseUrl ? null : r.cloudflare,
             fallback: true,
           },
           system,
@@ -403,7 +450,7 @@ export function createLlm(config) {
     throw lastErr;
   }
 
-  return { complete, isConfigured: () => Boolean(config.apiKey), model: (tier) => tierModel[tier] };
+  return { complete, isConfigured: () => Boolean(config.apiKey), model: (tier) => resolveTier(tier).model };
 }
 
 export default { createLlm, validateSchema, extractJson, LlmError, isLoopbackUrl };

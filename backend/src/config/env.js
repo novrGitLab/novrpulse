@@ -112,6 +112,50 @@ function asExpiry(key, fallback) {
 const llmProvider = process.env.NP_LLM_PROVIDER || 'groq';
 const useCloudflareTransport = !['groq', 'cerebras', 'openai-compatible'].includes(llmProvider);
 
+/**
+ * Build the per-tier provider routing map (see `config.novrpulse.llm.tiers`).
+ * Each tier gets a full partial override ONLY when the provider it names is
+ * actually configured; otherwise the tier is omitted and the top-level provider
+ * (all-Groq default) is used for it. This is deliberately fail-soft: a missing
+ * NVIDIA key or Cloudflare account must never break the working default.
+ *
+ *   bulk    → Cloudflare Workers AI (classification/dedup/tagging)
+ *   frontier → NVIDIA integrate API (drafts/rewrites/summaries)
+ *
+ * Provider selection per tier is via NP_BULK_PROVIDER / NP_FRONTIER_PROVIDER
+ * (`cloudflare` | `nvidia` | anything else = inherit top-level).
+ */
+function buildTierRouting({ frontierModel, cloudflare, nvidia }) {
+  const tiers = {};
+
+  const bulkProvider = (process.env.NP_BULK_PROVIDER || 'cloudflare').toLowerCase();
+  if (bulkProvider === 'cloudflare' && cloudflare.accountId && cloudflare.apiToken) {
+    tiers.bulk = {
+      provider: 'cloudflare',
+      cloudflare,
+      model: process.env.NP_BULK_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    };
+    // Classification shares the bulk tier (CLASSIFY_TIER === 'bulk').
+  }
+
+  const frontierProvider = (process.env.NP_FRONTIER_PROVIDER || 'nvidia').toLowerCase();
+  if (frontierProvider === 'nvidia' && nvidia.apiKey) {
+    // Pick the NVIDIA model: explicit NP_NVIDIA_MODEL wins; otherwise inherit
+    // NP_FRONTIER_MODEL ONLY if it is a plausible NVIDIA slug (never a Cloudflare
+    // `@cf/...` id, which would 404 against the NVIDIA API); else the default.
+    const inheritedOk = frontierModel && !frontierModel.startsWith('@cf/');
+    tiers.frontier = {
+      provider: 'nvidia',
+      baseUrl: nvidia.baseUrl,
+      apiKey: nvidia.apiKey,
+      model: nvidia.model || (inheritedOk ? frontierModel : '') || 'qwen/qwen4-35b-a3b',
+    };
+  }
+
+  return tiers;
+}
+
+
 export const config = {
   env: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
@@ -227,6 +271,29 @@ export const config = {
       timeoutMs: asInt('NP_LLM_TIMEOUT_MS', 60_000),
       maxTokens: asInt('NP_LLM_MAX_TOKENS', 1024),
       temperature: Number(process.env.NP_LLM_TEMPERATURE ?? 0.2),
+
+      // ── Per-tier provider routing ─────────────────────────────────────────
+      // Each tier can route to its own provider/quota so the high-volume bulk
+      // workload never exhausts the drafting quota (and vice-versa):
+      //   bulk    (classification, dedup, tagging) → Cloudflare Workers AI, which
+      //           fits the 10k-neuron free allotment at ~10–15 neurons/call.
+      //   frontier (drafts, rewrites, summaries)   → NVIDIA's free dev API, low
+      //           volume / high tokens.
+      // A tier override is applied only when it is fully configured; otherwise
+      // that tier falls back to the top-level provider above (all-Groq default).
+      tiers: buildTierRouting({
+        frontierModel: process.env.NP_FRONTIER_MODEL || 'openai/gpt-oss-20b',
+        cloudflare: {
+          accountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
+          apiToken: process.env.CLOUDFLARE_AI_API_KEY || '',
+          baseUrl: process.env.CLOUDFLARE_AI_BASE_URL || '',
+        },
+        nvidia: {
+          baseUrl: process.env.NP_NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1',
+          apiKey: process.env.NP_NVIDIA_API_KEY || process.env.NVIDIA_API_KEY || '',
+          model: process.env.NP_NVIDIA_MODEL || '',
+        },
+      }),
     },
 
     // ── NovrPulse collector client (stateless novr-collection service) ─────────
