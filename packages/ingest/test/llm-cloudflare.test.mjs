@@ -201,3 +201,51 @@ describe('llm: per-tier provider routing', () => {
     assert.deepEqual(out, { ok: true });
   });
 });
+
+// -----------------------------------------------------------------------------
+// Per-tier provider fallback: when the primary (Cloudflare) is exhausted, the
+// tier's fallback provider (OpenAI-compatible, e.g. Groq) is tried once.
+// -----------------------------------------------------------------------------
+
+describe('llm: per-tier provider fallback', () => {
+  test('a Cloudflare failure falls back to the tier fallback provider', async () => {
+    // Primary Cloudflare call fails (quota exhaustion shape: success:false).
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: false, errors: [{ message: 'you have used up your daily free allocation of 10,000 neurons' }] }),
+    });
+    const llm = createLlm({
+      apiKey: 'groqkey',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      bulkModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      frontierModel: 'x',
+      maxAttempts: 1,
+      cloudflare: { accountId: 'a', apiToken: 't' },
+      tiers: {
+        bulk: {
+          provider: 'cloudflare',
+          cloudflare: { accountId: 'a', apiToken: 't' },
+          model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          fallback: { provider: 'groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'groqkey', model: 'openai/gpt-oss-20b' },
+        },
+      },
+    });
+    // The fallback uses the OpenAI SDK (mocked to throw in this suite), so a
+    // fallback ATTEMPT is proven by the error coming from the OpenAI path rather
+    // than the Cloudflare one.
+    await assert.rejects(
+      () => llm.complete({ tier: 'bulk', system: 's', prompt: 'p', schema: { type: 'object' } }),
+      (e) => /OpenAI SDK must not be constructed/.test(e.message),
+    );
+  });
+
+  test('the accessor/model still reflect the primary tier, not the fallback', () => {
+    const llm = createLlm({
+      apiKey: 'k', baseUrl: 'https://api.groq.com/openai/v1', bulkModel: 'bulk', frontierModel: 'f', maxAttempts: 1,
+      cloudflare: { accountId: 'a', apiToken: 't' },
+      tiers: { bulk: { provider: 'cloudflare', cloudflare: { accountId: 'a', apiToken: 't' }, model: '@cf/x', fallback: { model: 'openai/gpt-oss-20b', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'k' } } },
+    });
+    assert.equal(llm.model('bulk'), '@cf/x');
+  });
+});

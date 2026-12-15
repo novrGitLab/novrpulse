@@ -125,7 +125,7 @@ const useCloudflareTransport = !['groq', 'cerebras', 'openai-compatible'].includ
  * Provider selection per tier is via NP_BULK_PROVIDER / NP_FRONTIER_PROVIDER
  * (`cloudflare` | `nvidia` | anything else = inherit top-level).
  */
-function buildTierRouting({ frontierModel, cloudflare, nvidia }) {
+function buildTierRouting({ frontierModel, cloudflare, nvidia, bulkFallback }) {
   const tiers = {};
 
   const bulkProvider = (process.env.NP_BULK_PROVIDER || 'cloudflare').toLowerCase();
@@ -135,6 +135,17 @@ function buildTierRouting({ frontierModel, cloudflare, nvidia }) {
       cloudflare,
       model: process.env.NP_BULK_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     };
+    // When Cloudflare's 10k-neuron/day free quota is exhausted (or it errors),
+    // the tier-client falls back to an OpenAI-compatible provider so dedup and
+    // classification still complete. Only attached when a fallback key exists.
+    if (bulkFallback && bulkFallback.apiKey && bulkFallback.model) {
+      tiers.bulk.fallback = {
+        provider: bulkFallback.provider,
+        baseUrl: bulkFallback.baseUrl,
+        apiKey: bulkFallback.apiKey,
+        model: bulkFallback.model,
+      };
+    }
     // Classification shares the bulk tier (CLASSIFY_TIER === 'bulk').
   }
 
@@ -301,6 +312,20 @@ export const config = {
           baseUrl: process.env.NP_NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1',
           apiKey: process.env.NP_NVIDIA_API_KEY || process.env.NVIDIA_API_KEY || '',
           model: process.env.NP_NVIDIA_MODEL || '',
+        },
+        // Bulk provider fallback: when Cloudflare's neuron quota is exhausted,
+        // fall back to an OpenAI-compatible provider (default Groq). Only used
+        // when a key is present.
+        bulkFallback: {
+          provider: (process.env.NP_BULK_FALLBACK_PROVIDER || 'groq').toLowerCase(),
+          baseUrl: process.env.NP_BULK_FALLBACK_BASE_URL || process.env.NP_LLM_BASE_URL || 'https://api.groq.com/openai/v1',
+          apiKey:
+            process.env.NP_BULK_FALLBACK_API_KEY ||
+            process.env.NP_LLM_API_KEY ||
+            process.env.GROQ_API_KEY ||
+            process.env.groq ||
+            '',
+          model: process.env.NP_BULK_FALLBACK_MODEL || 'openai/gpt-oss-20b',
         },
       }),
     },

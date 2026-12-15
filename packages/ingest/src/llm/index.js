@@ -162,6 +162,18 @@ export function createLlm(config) {
       ? (o.cloudflare?.accountId && o.cloudflare?.apiToken ? o.cloudflare : null)
       : (useInheritedCf ? config.cloudflare : null);
     const effProvider = explicitProvider || (cfForTier ? 'cloudflare' : provider);
+    // Optional per-tier PROVIDER fallback (e.g. bulk Cloudflare → Groq when the
+    // Workers AI neuron quota is exhausted). A full provider descriptor; only a
+    // complete one is used.
+    const fb = o.fallback && typeof o.fallback === 'object' ? o.fallback : null;
+    const fallback = fb && fb.model
+      ? {
+          model: fb.model,
+          baseUrl: fb.baseUrl ?? config.baseUrl,
+          apiKey: fb.apiKey ?? config.apiKey,
+          cloudflare: fb.cloudflare?.accountId && fb.cloudflare?.apiToken ? fb.cloudflare : null,
+        }
+      : null;
     return {
       tier,
       provider: effProvider,
@@ -169,6 +181,7 @@ export function createLlm(config) {
       baseUrl: o.baseUrl ?? config.baseUrl,
       apiKey: o.apiKey ?? config.apiKey,
       cloudflare: cfForTier,
+      fallback,
     };
   }
 
@@ -407,6 +420,37 @@ export function createLlm(config) {
           break;
         }
         await new Promise((r) => setTimeout(r, Math.min(2000, 300 * 2 ** (attempt - 1))));
+      }
+    }
+
+    // PER-TIER PROVIDER FALLBACK — when the tier names a fallback provider (e.g.
+    // bulk Cloudflare → Groq), try it once after ANY non-config primary failure.
+    // This is what makes the pipeline resilient to one provider's quota running
+    // out (Cloudflare's 10k neurons/day) without changing the primary. It runs
+    // before the same-transport model swap below.
+    if (r.fallback && lastErr && !lastErr.configError) {
+      const fb = r.fallback;
+      config.logger?.warn?.(
+        { tier, fromProvider: r.provider, toModel: fb.model, reason: lastErr?.message },
+        'LLM tier exhausted; trying per-tier provider fallback',
+      );
+      const fbTarget = { baseUrl: fb.baseUrl, apiKey: fb.apiKey, cf: fb.cloudflare, fallback: true };
+      try {
+        if (!fb.cloudflare) await getClient(fbTarget);
+        return await requestOnce({
+          model: fb.model,
+          tier,
+          target: fbTarget,
+          system,
+          prompt,
+          schema,
+          maxTokens,
+          attempt: maxAttempts + 1,
+          signal,
+        });
+      } catch (err) {
+        signal?.throwIfAborted();
+        lastErr = err;
       }
     }
 
