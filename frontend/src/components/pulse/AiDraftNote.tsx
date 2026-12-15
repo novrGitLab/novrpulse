@@ -2,6 +2,7 @@ import { Sparkles } from '../ui/icons';
 
 /** Friendly copy for each AI-draft guard warning code (owner decision: warn, not block). */
 const WARNING_MESSAGES = {
+  source_incomplete: 'the source text is incomplete — verify facts against the publisher before adding',
   too_close_to_source: 'too close to the source — consider editing before adding',
   names_individual: 'it names an individual — review carefully',
 };
