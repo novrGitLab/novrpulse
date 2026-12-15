@@ -283,7 +283,7 @@ describe('dedup — titlesBlock fix 2: non-Latin titles never block', () => {
   test('a Japanese title does not block an English headline on stray Latin tokens', () => {
     assert.equal(
       titlesBlock(
-        'AIを活用したサイバー攻撃の増加を受け、日本がサイバーセキュリティへの緊急資金拠出を推進',
+        'AIを活用㝗㝟サイポー攻撃㝮増加を块㝑〝日本㝌サイポーセキュリティ㝸㝮緊急資金拠出を推進',
         'Lawmakers call on White House to develop defensive AI cyber systems',
       ),
       false,
@@ -291,7 +291,7 @@ describe('dedup — titlesBlock fix 2: non-Latin titles never block', () => {
   });
 
   test('isLatinComparable rejects majority non-Latin and accepts Latin titles', () => {
-    assert.equal(isLatinComparable('AIを活用したサイバー攻撃の増加を受け'), false);
+    assert.equal(isLatinComparable('AIを活用㝗㝟サイポー攻撃㝮増加を块㝑'), false);
     assert.equal(
       isLatinComparable('First Circle Capital closes $26 million fund'),
       true,
@@ -360,7 +360,10 @@ describe('dedup — confirmPair', () => {
       assert.equal(row.rationale, 'identical event');
       assert.equal(row.model, 'bulk-model-x');
       assert.equal(row.promptVersion, DEDUP_PROMPT_VERSION);
-      assert.equal(row.outcome, 'pending');
+      // Auto-merge is on by default: a confident SAME (0.93 ? 0.75) is
+      // accepted immediately by the system, not left pending for review.
+      assert.equal(row.outcome, 'accepted');
+      assert.equal(row.reviewerId, 'system:auto-dedup');
       assert.deepEqual(row.scenario, {
         a: { id: 'a', title: 'Alpha headline', summary: 'Alpha summary.' },
         b: { id: 'b', title: 'Beta headline', summary: 'Beta summary.' },
@@ -649,6 +652,56 @@ describe('dedup � candidate volume is bounded (per-event cap + global cap)', () 
       const pairs = await findCandidatePairs({ eventIds: seed.map((e) => e.id), maxCandidates: 60 });
       const hasTarget = pairs.some((p) => p.a.id === 'target' || p.b.id === 'target');
       assert.ok(hasTarget, 'the reported event should still be among the bounded candidates');
+    });
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Auto-merge: a confident SAME is accepted + grouped with no review queue.
+// -----------------------------------------------------------------------------
+
+describe('dedup � auto-merge (no review queue)', () => {
+  const ampair = {
+    subjectKey: 'dedup:a|b',
+    a: { id: 'a', title: 'Nigeria immigration breach exposes passport records', summary: '', sourceName: 'https://x/a', publishedAt: new Date(now) },
+    b: { id: 'b', title: 'Nigeria immigration breach exposes passport records', summary: '', sourceName: 'https://x/b', publishedAt: new Date(now) },
+  };
+
+  test('a confident SAME accepts and groups the two events under one cluster', async () => {
+    const store = makeStore([
+      event({ id: 'a', title: 'Nigeria immigration breach exposes passport records' }),
+      event({ id: 'b', title: 'Nigeria immigration breach exposes passport records' }),
+    ]);
+    const llm = stubLlm({ same_story: true, confidence: 0.95, reason: 'same' }, 'bulk-model-x');
+    await withPrisma(store, async () => {
+      await confirmPair(ampair, { llm });
+      const row = store.judgements[0];
+      assert.equal(row.outcome, 'accepted');
+      const a = store.events.find((e) => e.id === 'a');
+      const b = store.events.find((e) => e.id === 'b');
+      assert.ok(a.clusterId, 'event a should be grouped');
+      assert.equal(a.clusterId, b.clusterId, 'both events share one cluster');
+    });
+  });
+
+  test('a low-confidence SAME stays pending (below the auto-merge threshold)', async () => {
+    const store = makeStore();
+    const llm = stubLlm({ same_story: true, confidence: 0.5, reason: 'maybe' });
+    await withPrisma(store, async () => {
+      await confirmPair(ampair, { llm });
+      assert.equal(store.judgements[0].outcome, 'pending');
+    });
+  });
+
+  test('a distinct verdict is recorded pending, never grouped', async () => {
+    const store = makeStore([
+      event({ id: 'a' }), event({ id: 'b' }),
+    ]);
+    const llm = stubLlm({ same_story: false, confidence: 0.9, reason: 'different' });
+    await withPrisma(store, async () => {
+      await confirmPair(ampair, { llm });
+      assert.equal(store.judgements[0].outcome, 'pending');
+      assert.equal(store.events.find((e) => e.id === 'a').clusterId ?? null, null);
     });
   });
 });

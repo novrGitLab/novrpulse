@@ -46,10 +46,27 @@ async function findRawByHash(contentHash) {
   return prisma.npRawDocument.findUnique({ where: { contentHash } });
 }
 
+/**
+ * The publisher label for a document: the source-provided publisher name when
+ * present (Brave's `profile.name`, RSS channel, …), otherwise the link's
+ * hostname without `www.` — never the collector registry's config name (e.g.
+ * "Brave Search — …"). This keeps "Unknown source" and config names out of the
+ * newsroom; the actual site is always shown.
+ */
+export function derivePublisher(publisherName, url) {
+  const given = typeof publisherName === 'string' ? publisherName.trim() : '';
+  if (given) return given;
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '') || null;
+  } catch {
+    return null;
+  }
+}
+
 async function createRaw(sourceId, item) {
   return prisma.npRawDocument.create({
     data: { sourceId, contentHash: item.contentHash, url: item.link, contentType: 'text/html', body: item.content ?? null,
-      publisherName: item.publisherName ?? null, contentStatus: item.contentStatus ?? null },
+      publisherName: derivePublisher(item.publisherName, item.link), contentStatus: item.contentStatus ?? null },
   });
 }
 

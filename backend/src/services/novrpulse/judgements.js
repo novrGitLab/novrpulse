@@ -101,6 +101,47 @@ export async function recordJudgement(input) {
 }
 
 /**
+ * Record a judgement and (optionally) accept+group it in one step — the
+ * auto-merge path used by dedup so the AI dedupes without a human queue.
+ *
+ * When `autoAccept` is true the row is written already `accepted` (a system
+ * reviewer, not a person) and, for a dedup `same_story`, the two events are
+ * grouped under one `clusterId` in the SAME transaction. When false, this is
+ * exactly `recordJudgement` (a pending row awaiting review).
+ *
+ * @returns {Promise<object>} the judgement row.
+ */
+export async function recordAndMaybeAccept(input, { autoAccept = false, reviewerId = null } = {}) {
+  if (!autoAccept) return recordJudgement(input);
+
+  const {
+    kind, eventId = null, counterpartEventId = null, publishItemId = null,
+    subjectKey, scenario, decision, confidence = null, rationale = null,
+    model, promptVersion, detail = null,
+  } = input ?? {};
+  if (!JUDGEMENT_KINDS.includes(kind)) {
+    throw BadRequest(`Unknown judgement kind: ${JSON.stringify(kind)}`);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const row = await tx.aiJudgement.create({
+      data: {
+        kind, eventId, counterpartEventId, publishItemId, subjectKey, scenario,
+        decision, confidence, rationale, model, promptVersion, detail,
+        outcome: 'accepted',
+        reviewerId,
+        reviewedAt: new Date(),
+      },
+    });
+    // Accept-side effect: group dedup `same_story` events under one cluster.
+    if (kind === 'dedup' && decision === 'same_story' && eventId && counterpartEventId) {
+      await groupAcceptedDedup(row, tx);
+    }
+    return row;
+  });
+}
+
+/**
  * Accept a pending judgement.
  *
  * One-way transition out of `pending`. The guarded `updateMany` atomically
@@ -150,16 +191,18 @@ export async function acceptJudgement(id, reviewerId) {
  *
  * @param {object} row  the adjudicated `ai_judgement` row.
  */
-async function groupAcceptedDedup(row) {
+async function groupAcceptedDedup(row, tx = null) {
   if (row?.kind !== 'dedup' || row.decision !== 'same_story') return;
   const a = row.eventId;
   const b = row.counterpartEventId;
   if (!a || !b) return;
 
-  await prisma.$transaction(async (tx) => {
+  // When an outer transaction is supplied, run inside it (no nested BEGIN);
+  // otherwise start our own so the human-accept path stays atomic.
+  const run = async (inner) => {
     const [evA, evB] = await Promise.all([
-      tx.npEvent.findUnique({ where: { id: a }, select: { id: true, clusterId: true } }),
-      tx.npEvent.findUnique({ where: { id: b }, select: { id: true, clusterId: true } }),
+      inner.npEvent.findUnique({ where: { id: a }, select: { id: true, clusterId: true } }),
+      inner.npEvent.findUnique({ where: { id: b }, select: { id: true, clusterId: true } }),
     ]);
     if (!evA || !evB) return; // event gone: nothing to group
 
@@ -169,17 +212,20 @@ async function groupAcceptedDedup(row) {
     const memberIds = new Set([a, b]);
     if (evA.clusterId) memberIds.add(a);
     if (evB.clusterId) memberIds.add(b);
-    const existing = await tx.npEvent.findMany({
+    const existing = await inner.npEvent.findMany({
       where: { clusterId },
       select: { id: true },
     });
     for (const m of existing) memberIds.add(m.id);
 
-    await tx.npEvent.updateMany({
+    await inner.npEvent.updateMany({
       where: { id: { in: [...memberIds] } },
       data: { clusterId },
     });
-  });
+  };
+
+  if (tx) return run(tx);
+  return prisma.$transaction(run);
 }
 
 /**

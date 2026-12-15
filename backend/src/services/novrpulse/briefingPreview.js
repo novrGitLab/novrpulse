@@ -328,7 +328,15 @@ export function buildStory(link, opts = {}) {
 
   const functionId = item?.functionId ?? link?.functionId ?? null;
   const event = item?.event ?? null;
-  const sourceName = event?.sources?.[0]?.rawDocument?.publisherName || event?.sources?.[0]?.rawDocument?.source?.name || null;
+  // Prefer the real publisher (e.g. Brave `profile.name`), then the hostname of
+  // the source URL — never the collector registry's config name (e.g.
+  // "Brave Search — …"). This removes "Unknown source"/config names in the UI.
+  const rawDoc = event?.sources?.[0]?.rawDocument ?? null;
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./i, '') || null; } catch { return null; } };
+  const sourceName =
+    (typeof rawDoc?.publisherName === 'string' && rawDoc.publisherName.trim()) ||
+    hostOf(rawDoc?.url || event?.canonicalUrl) ||
+    null;
 
   const referenceLine = /(?:^|\n)\s*(?:Reference|Full story):\s*(https?:\/\/\S+)\s*$/i.exec(body);
   const reference = safeUrl(referenceLine?.[1]);

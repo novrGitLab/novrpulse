@@ -212,6 +212,15 @@ export const config = {
     // NO_SEGMENT_CONFIGURED (owner requirement 2026-11-25).
     pulseSegment: process.env.NP_PULSE_SEGMENT || '',
 
+    // Dedup auto-merge: when on (default), a `same_story` verdict at or above
+    // `NP_DEDUP_AUTO_MERGE_CONFIDENCE` is ACCEPTED and grouped immediately —
+    // the AI dedupes freely, with no human review queue. Set
+    // NP_DEDUP_AUTO_MERGE=false to fall back to recording `pending` for review.
+    dedup: {
+      autoMerge: (process.env.NP_DEDUP_AUTO_MERGE ?? 'true').toLowerCase() !== 'false',
+      autoMergeConfidence: Number(process.env.NP_DEDUP_AUTO_MERGE_CONFIDENCE ?? 0.75),
+    },
+
     llm: {
       // When no API key is set the client runs in an inert state so non-LLM code
       // and tests still work; a real call throws a clear error.

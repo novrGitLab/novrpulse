@@ -2,7 +2,7 @@ import { createLlm } from '@novr/ingest';
 import { prisma } from '../../utils/prisma.js';
 import config from '../../config/env.js';
 import logger from '../../utils/logger.js';
-import { recordJudgement } from './judgements.js';
+import { recordAndMaybeAccept } from './judgements.js';
 
 /**
  * NovrPulse Deduplication (Capability 1) — deterministic blocking + LLM pair
@@ -540,18 +540,30 @@ export async function confirmPair(pair, { llm, dryRun = false } = {}) {
 
   let recorded = false;
   if (!dryRun) {
-    await recordJudgement({
-      kind: 'dedup',
-      eventId: pair.a.id,
-      counterpartEventId: pair.b.id,
-      subjectKey: pair.subjectKey,
-      scenario,
-      decision,
-      confidence,
-      rationale: reason,
-      model,
-      promptVersion: DEDUP_PROMPT_VERSION,
-    });
+    // Auto-merge: when enabled and this is a confident `same_story`, accept and
+    // group the pair immediately (no human review queue). A `distinct` verdict,
+    // or a low-confidence SAME, is still recorded as `pending` for review.
+    const autoMergeCfg = config.novrpulse?.dedup ?? {};
+    const autoAccept =
+      autoMergeCfg.autoMerge === true &&
+      decision === 'same_story' &&
+      typeof confidence === 'number' &&
+      confidence >= (autoMergeCfg.autoMergeConfidence ?? 0.75);
+    await recordAndMaybeAccept(
+      {
+        kind: 'dedup',
+        eventId: pair.a.id,
+        counterpartEventId: pair.b.id,
+        subjectKey: pair.subjectKey,
+        scenario,
+        decision,
+        confidence,
+        rationale: reason,
+        model,
+        promptVersion: DEDUP_PROMPT_VERSION,
+      },
+      { autoAccept, reviewerId: autoAccept ? 'system:auto-dedup' : null },
+    );
     recorded = true;
   }
 
