@@ -206,7 +206,7 @@ function sectionWithEvent({ functionId, eventId, body, canonicalUrl, sourceName 
         cyberRegion: 'NG',
         canonicalUrl: canonicalUrl ?? `https://publisher.example/${eventId}`,
         title: `Event ${eventId}`,
-        sources: [{ rawDocument: { source: { name: sourceName ?? `Source ${eventId}` } } }],
+        sources: [{ rawDocument: { publisherName: sourceName ?? `Source ${eventId}`, source: { name: sourceName ?? `Source ${eventId}` } } }],
       },
     },
   };

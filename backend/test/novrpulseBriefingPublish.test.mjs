@@ -396,7 +396,7 @@ function sectionWithEvent({ functionId, eventId }) {
         // The publisher/source fallback link used when no article is published.
         canonicalUrl: `https://publisher.example/${eventId}`,
         title: `Event ${eventId}`,
-        sources: [{ rawDocument: { source: { name: `Source ${eventId}` } } }],
+        sources: [{ rawDocument: { publisherName: `Source ${eventId}`, source: { name: `Source ${eventId}` } } }],
       },
     },
   };

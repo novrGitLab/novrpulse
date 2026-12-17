@@ -270,7 +270,7 @@ describe('briefing preview: parsing', () => {
           id,
           title: 'Event headline',
           canonicalUrl: `https://publisher.example/${id}`,
-          sources: [{ rawDocument: { source: { name: 'Techpoint' } } }],
+          sources: [{ rawDocument: { publisherName: 'Techpoint', source: { name: 'Techpoint' } } }],
         },
       },
     });
@@ -313,7 +313,7 @@ describe('briefing preview: parsing', () => {
           title: 'Event headline',
           publishedAt: new Date('2026-11-18T00:00:00Z'),
           canonicalUrl: 'https://example.gov/notice',
-          sources: [{ rawDocument: { source: { name: 'EFCC' } } }],
+          sources: [{ rawDocument: { publisherName: 'EFCC', source: { name: 'EFCC' } } }],
         },
       },
     });
