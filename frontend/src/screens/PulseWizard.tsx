@@ -61,6 +61,20 @@ function confidencePercent(value) {
   return Math.round(Math.min(Math.max(value, 0), 1) * 100);
 }
 
+// ── Region grouping (AI suggestions + selected picks) ─────────────────────────
+const REGION_GROUPS = [
+  { key: 'NG', label: 'Nigeria' },
+  { key: 'AF', label: 'Africa' },
+  { key: 'GLOBAL', label: 'Global' },
+  { key: 'UNCLASSIFIED', label: 'Unclassified' },
+];
+function regionGroupKey(value) {
+  return value === 'NG' || value === 'AF' || value === 'GLOBAL' ? value : 'UNCLASSIFIED';
+}
+function regionLabel(value) {
+  return REGION_GROUPS.find((g) => g.key === regionGroupKey(value))?.label ?? 'Unclassified';
+}
+
 /** Draft key for the (event, section) pair. */
 function pairKey(eventId, functionId) {
   return `${eventId}|${functionId}`;
@@ -157,6 +171,15 @@ function SectionCaption({ functionId }) {
   );
 }
 
+/** Compact cyber-region badge for suggestions and picked cards. */
+function RegionBadge({ cyberRegion }) {
+  return (
+    <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.03em] text-secondary-foreground">
+      {regionLabel(cyberRegion)}
+    </span>
+  );
+}
+
 // ── Step 1 — Select ───────────────────────────────────────────────────────────
 
 /**
@@ -164,7 +187,7 @@ function SectionCaption({ functionId }) {
  * reason, with ✓ Use / ✕ Not this. Reject reveals a small inline reason input
  * (encouraged, optional). The confirm hits the real reject endpoint.
  */
-function SuggestionRow({ row, picked, onUse, onReject, busy }) {
+function SuggestionRow({ row, picked, onUse, onReject, onRemove, busy }) {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [err, setErr] = useState(null);
@@ -194,6 +217,7 @@ function SuggestionRow({ row, picked, onUse, onReject, busy }) {
             {row.eventTitle || 'Untitled story'}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+            <RegionBadge cyberRegion={row.cyberRegion} />
             {pct !== null && <span className="font-semibold text-muted-foreground">{pct}% confident</span>}
             {picked && (
               <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">
@@ -204,7 +228,10 @@ function SuggestionRow({ row, picked, onUse, onReject, busy }) {
           {row.rationale && <p className="mt-1.5 text-[13px] text-muted-foreground">{row.rationale}</p>}
         </div>
         {picked ? (
-          <span className="shrink-0 text-[12px] italic text-muted-foreground">Picked</span>
+          <Button variant="secondary" size="sm" onClick={() => onRemove(row)} className="shrink-0">
+            <X className="h-3.5 w-3.5" />
+            Remove
+          </Button>
         ) : (
           <div className="flex shrink-0 items-center gap-1.5">
             <Button size="sm" onClick={() => onUse(row)} disabled={busy}>
@@ -295,6 +322,9 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, se
   // row — it needs its own selection line, or Add would look like a no-op.
   const manualSelections = (selected ?? []).filter((pick) => pick.manual === true);
   const manualSelected = manualSelections.length > 0;
+  // State-only removal: the parent prunes the pick (and any empty section).
+  // It never calls the reject endpoint, so the server-side judgement stays.
+  const removePick = (pick) => rowProps.onRemovePick?.(functionId, pick);
 
   return (
     <section className="border-b border-border pb-5">
@@ -317,12 +347,17 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, se
                 {pick.title || 'Untitled story'}
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+                <RegionBadge cyberRegion={pick.cyberRegion} />
                 <span className="font-semibold">{pick.source || 'From today\'s newsroom'}</span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary">
                   <Check className="h-3 w-3" /> Added — drafting next
                 </span>
               </div>
             </div>
+            <Button variant="secondary" size="sm" onClick={() => removePick(pick)} className="shrink-0">
+              <X className="h-3.5 w-3.5" />
+              Remove
+            </Button>
           </div>
         </div>
       ))}
@@ -348,10 +383,32 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, se
           <p className="text-[13px] italic text-muted-foreground">No suggestion for this section today.</p>
         )
       ) : (
-        <div className="space-y-2">
-          {suggestions.map((row) => (
-            <SuggestionRow key={row.id} row={row} picked={pickedIds?.has(row.id) ?? false} onUse={rowProps.onUse} onReject={rowProps.onReject} busy={rowProps.busy} />
-          ))}
+        <div className="space-y-4">
+          {REGION_GROUPS.map((group) => {
+            const rows = suggestions.filter((row) => regionGroupKey(row.cyberRegion) === group.key);
+            if (rows.length === 0) return null;
+            return (
+              <div key={group.key} className="space-y-2">
+                <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.04em] text-muted-foreground">
+                  {group.label}
+                  <span className="rounded-full bg-secondary px-2 py-0.5 font-semibold text-secondary-foreground">
+                    {rows.length}
+                  </span>
+                </h3>
+                {rows.map((row) => (
+                  <SuggestionRow
+                    key={row.id}
+                    row={row}
+                    picked={pickedIds?.has(row.id) ?? false}
+                    onUse={rowProps.onUse}
+                    onReject={rowProps.onReject}
+                    onRemove={removePick}
+                    busy={rowProps.busy}
+                  />
+                ))}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -905,7 +962,7 @@ export default function PulseWizard() {
   const [step, setStep] = useState(1);
   // AI-recommended sections accept MULTIPLE stories; each section maps to a list.
   // Manual sections are written in step 3 (`writes`) and stay single-piece.
-  type SectionPick = { eventId:string; judgementId:string|null; source:string; title:string; status:string; manual?:boolean };
+  type SectionPick = { eventId:string; judgementId:string|null; source:string; title:string; status:string; manual?:boolean; cyberRegion?:string|null };
   const [picks, setPicks] = useState<Record<string, SectionPick[]>>({}); // { [functionId]: SectionPick[] }
   const [drafts, setDrafts] = useState({}); // { [`${eventId}|${fn}`]: { itemId, headline, body, status, attempts } }
   const [writes, setWrites] = useState({}); // { [functionId]: true } — manual sections written
@@ -1082,6 +1139,7 @@ export default function PulseWizard() {
             // falls back to the event's sourceName once the draft is loaded.
             source: '',
             status: 'approved',
+            cyberRegion: row.cyberRegion ?? null,
           },
         ],
       };
@@ -1117,9 +1175,24 @@ export default function PulseWizard() {
             source: story.sourceName || '',
             status: 'approved',
             manual: true,
+            cyberRegion: story.cyberRegion ?? null,
           },
         ],
       };
+    });
+  };
+
+  // State-only removal of one pick. This NEVER calls the reject endpoint and
+  // never deletes the server-side judgement — it just drops the section pick.
+  // `approvedPairs` is derived from `picks`, so the draft pair disappears too.
+  const onRemovePick = (functionId, pick) => {
+    setPicks((prev) => {
+      const list = prev[functionId] ?? [];
+      const kept = list.filter((p) => p.eventId !== pick.eventId);
+      const next = { ...prev };
+      if (kept.length) next[functionId] = kept;
+      else delete next[functionId];
+      return next;
     });
   };
 
@@ -1361,6 +1434,7 @@ export default function PulseWizard() {
                   selected={picks[functionId] ?? []}
                   onUse={(row) => onUse(functionId, row)}
                   onReject={onReject}
+                  onRemovePick={onRemovePick}
                   onPick={(fn, s) => onPickOwn(fn, s)}
                   stories={snapshot.stories}
                   takenIds={takenEventIds}

@@ -4,6 +4,7 @@ import config from '../../config/env.js';
 import logger from '../../utils/logger.js';
 import { NotFound, AppError } from '../../utils/AppError.js';
 import { recordJudgement } from './judgements.js';
+import { normaliseTitleTokens } from './dedup.js';
 import { createEventBoundDraft, findLiveItem, serializeItem } from '../../controllers/publishController.js';
 import { pillarSlots, pillarPurpose, pillarDepthNote, isRewritePillar, NEWS_DERIVED_PILLARS } from './pillarShapes.js';
 import { assertPillarRegion } from './pillarRules.js';
@@ -87,6 +88,13 @@ const RECOMMEND_WINDOW_HOURS = 168;
  * candidate list is still recorded in the judgement scenario for provenance.
  */
 const RECOMMEND_LLM_MAX_CANDIDATES = 40;
+/**
+ * Groq's gpt-oss-20b starts returning `400 Failed to validate JSON` somewhere
+ * between 10 and 15 candidates, while larger/slower models (NVIDIA qwen) handle
+ * all 40. So the first attempt keeps the rich pool; on a provider/JSON failure
+ * we retry ONCE with this smaller, proven-safe pool before giving up.
+ */
+const RECOMMEND_LLM_RETRY_CANDIDATES = 10;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // LLM client (same construction as the understanding orchestrator / dedup)
@@ -735,6 +743,29 @@ export async function recommendCandidates({ now = new Date(), restrictToEventIds
  * @param {{now:Date, restrictToEventIds?:string[]}} opts
  * @returns {Promise<Array<{id:string, title:string, summary:string, sourceName:string|null, cyberRegion:(string|null)}>>}
  */
+/**
+ * Collapse duplicate stories in the recommendation pool before the LLM sees
+ * them. Prefer the dedup cluster when one exists; otherwise collapse identical
+ * normalised titles (the same wire story carried by several sources). The
+ * newest-first query order means the freshest copy wins.
+ */
+function dedupeCandidateEvents(events) {
+  const seenClusters = new Set();
+  const seenTitles = new Set();
+  const out = [];
+  for (const event of events) {
+    if (event.clusterId) {
+      if (seenClusters.has(event.clusterId)) continue;
+      seenClusters.add(event.clusterId);
+    }
+    const titleKey = normaliseTitleTokens(event.title).join(' ');
+    if (titleKey && seenTitles.has(titleKey)) continue;
+    if (titleKey) seenTitles.add(titleKey);
+    out.push(event);
+  }
+  return out;
+}
+
 async function queryCandidates({ now, restrictToEventIds }) {
   const since = new Date(now.getTime() - RECOMMEND_WINDOW_HOURS * 3_600_000);
   // Only drafts created in the last 24h are "in play" for the current edition.
@@ -772,6 +803,7 @@ async function queryCandidates({ now, restrictToEventIds }) {
       title: true,
       summary: true,
       cyberRegion: true,
+      clusterId: true,
       sources: {
         orderBy: { extractedAt: 'asc' },
         take: 1,
@@ -780,13 +812,16 @@ async function queryCandidates({ now, restrictToEventIds }) {
     },
   });
 
-  return events.map((e) => ({
+  const mapped = events.map((e) => ({
     id: e.id,
     title: e.title,
     summary: String(e.summary ?? '').slice(0, RECOMMEND_SUMMARY_CHARS),
     sourceName: e.sources?.[0]?.rawDocument?.publisherName || e.sources?.[0]?.rawDocument?.source?.name || null,
     cyberRegion: e.cyberRegion ?? null,
+    clusterId: e.clusterId ?? null,
   }));
+  // Newest-first order is preserved, so the freshest copy of a duplicate wins.
+  return dedupeCandidateEvents(mapped);
 }
 
 /**
@@ -827,40 +862,78 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
   const forModel = candidates.slice(0, RECOMMEND_LLM_MAX_CANDIDATES);
 
   const recommendations = [];
+  // Deduplicate ACROSS sections: once an event is picked for an earlier section,
+  // it is not offered to (or picked for) a later one.
+  const usedEventIds = new Set();
   for (const functionId of functionIds) {
     // Section 01 (Regulatory Impact) is Nigeria-only: pass it ONLY NG-region
     // candidates. All other sections get `forModel` UNCHANGED. The per-section
     // candidate list is used for BOTH the prompt and pick-index resolution so the
     // model's 1-based indices stay aligned with the candidates it actually saw.
-    const sectionCandidates = recommendCandidatesForSection(functionId, forModel);
-    const prompt = buildRecommendPrompt(sectionCandidates);
-    let picks = [];
-    try {
-      const out = await client.complete({
-        tier: 'bulk',
-        system: buildRecommendSystem(functionId, limit),
-        prompt,
-        schema: RECOMMEND_SCHEMA,
-      });
-      const rawPicks = Array.isArray(out?.picks) ? out.picks.slice(0, limit) : [];
-      // NG-first: re-order the model's picks so NG candidates sort before AF then
-      // GLOBAL among equal fit scores (a stable secondary sort — never a filter).
-      picks = orderPicksNigeriaFirst(rawPicks, sectionCandidates);
-    } catch (err) {
-      // A provider hiccup (non-JSON, timeout) must NOT 500 the whole request —
-      // return the section with no picks plus a typed error the UI can show.
-      logger.warn(
-        { functionId, message: err?.message ?? String(err) },
-        'recommend: section failed, returning empty picks',
-      );
-      recommendations.push({ functionId, judgements: [], error: 'AI_PROVIDER_ERROR' });
+    const sectionCandidates = recommendCandidatesForSection(functionId, forModel)
+      .filter((candidate) => !usedEventIds.has(candidate.id));
+    // Everything already used by an earlier section — no LLM call needed.
+    if (sectionCandidates.length === 0) {
+      recommendations.push({ functionId, judgements: [], error: undefined });
       continue;
     }
+    const completeFor = (list) =>
+      client.complete({
+        tier: 'bulk',
+        system: buildRecommendSystem(functionId, limit),
+        prompt: buildRecommendPrompt(list),
+        schema: RECOMMEND_SCHEMA,
+      });
+    let activeCandidates = sectionCandidates;
+    let picks = [];
+    let out;
+    try {
+      out = await completeFor(sectionCandidates);
+    } catch (err) {
+      // A small model (Groq gpt-oss-20b) can reject a 40-candidate prompt with
+      // `400 Failed to validate JSON` even though it handles ~10 fine. Retry
+      // ONCE with the reduced pool before surfacing the per-section error.
+      const reduced = sectionCandidates.slice(
+        0,
+        Math.min(RECOMMEND_LLM_RETRY_CANDIDATES, sectionCandidates.length),
+      );
+      if (reduced.length < sectionCandidates.length) {
+        logger.warn(
+          { functionId, message: err?.message ?? String(err), retryCandidates: reduced.length },
+          'recommend: section failed, retrying with a smaller candidate pool',
+        );
+        try {
+          out = await completeFor(reduced);
+          activeCandidates = reduced;
+        } catch (retryErr) {
+          logger.warn(
+            { functionId, message: retryErr?.message ?? String(retryErr) },
+            'recommend: section failed after retry, returning empty picks',
+          );
+          recommendations.push({ functionId, judgements: [], error: 'AI_PROVIDER_ERROR' });
+          continue;
+        }
+      } else {
+        // A provider hiccup (non-JSON, timeout) must NOT 500 the whole request —
+        // return the section with no picks plus a typed error the UI can show.
+        logger.warn(
+          { functionId, message: err?.message ?? String(err) },
+          'recommend: section failed, returning empty picks',
+        );
+        recommendations.push({ functionId, judgements: [], error: 'AI_PROVIDER_ERROR' });
+        continue;
+      }
+    }
+    const rawPicks = Array.isArray(out?.picks) ? out.picks.slice(0, limit) : [];
+    // NG-first: re-order the model's picks so NG candidates sort before AF then
+    // GLOBAL among equal fit scores (a stable secondary sort — never a filter).
+    picks = orderPicksNigeriaFirst(rawPicks, activeCandidates);
 
     const judgements = [];
     for (const pick of picks) {
-      const candidate = sectionCandidates[Number(pick.index) - 1];
+      const candidate = activeCandidates[Number(pick.index) - 1];
       if (!candidate) continue;
+      usedEventIds.add(candidate.id);
       const row = await recordJudgement({
         kind: 'recommend',
         eventId: candidate.id,
@@ -868,7 +941,7 @@ export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limi
         scenario: {
           functionId,
           sectionPurpose: pillarPurpose(functionId),
-          candidates: sectionCandidates.map((c, i) => ({ index: i + 1, title: c.title })),
+          candidates: activeCandidates.map((c, i) => ({ index: i + 1, title: c.title })),
         },
         decision: 'recommended',
         confidence: typeof pick.confidence === 'number' ? pick.confidence : null,
@@ -891,6 +964,7 @@ function serializeRecommendation(candidate, row) {
     id: row.id,
     eventId: candidate.id,
     eventTitle: candidate.title,
+    cyberRegion: candidate.cyberRegion ?? null,
     rationale: row.rationale,
     confidence: row.confidence,
     outcome: row.outcome,

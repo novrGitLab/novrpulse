@@ -135,6 +135,7 @@ function makeStore(seed = {}) {
         summary: e.summary ?? '',
         publishedAt: e.publishedAt ?? null,
         cyberRegion: e.cyberRegion ?? null,
+        clusterId: e.clusterId ?? null,
         publishItems: (e.publishItems ?? []).filter((p) => matchesItemWhere(p, itemWhere)),
         sources: e.sources ?? [],
       }));
@@ -549,8 +550,7 @@ describe('aiDraft — section 01 (Regulatory Impact) is Nigeria-only', () => {
     const llm = stubLlm({ picks: [{ index: 1, reason: 'foreign', confidence: 0.9 }] });
     const out = await withPrisma(store, () => recommendEvents({ functionIds: [1], limit: 3, llm }));
     assert.deepEqual(out.recommendations[0].judgements, [], 'no foreign regulator is picked for 01');
-    assert.ok(!llm.calls[0].prompt.includes('Ghana CSA directive'));
-    assert.ok(!llm.calls[0].prompt.includes('Kenya KE-CIRT advisory'));
+    assert.equal(llm.calls.length, 0, 'the filtered pool is empty, so no LLM call is made');
   });
 
   test('fn7 (Breaking News) is unaffected: foreign + NG candidates both remain eligible', async () => {
@@ -1206,6 +1206,32 @@ describe('aiDraft — recommend', () => {
     assert.equal(llm.calls[0].prompt.includes('Already drafted'), false);
   });
 
+  test('a JSON-validation failure retries with a smaller candidate pool', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: Array.from({ length: 15 }, (_, i) =>
+        event({ id: `e${i + 1}`, title: `Unique security story ${i}x`, publishedAt: new Date(now - i * 1000) })),
+    });
+    const llm = {
+      calls: [],
+      async complete(req) {
+        this.calls.push(req);
+        if (this.calls.length === 1) throw new Error('400 Failed to validate JSON');
+        return { picks: [{ index: 1, reason: 'fits after retry', confidence: 0.9 }] };
+      },
+    };
+
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [4], limit: 2, llm }));
+
+    assert.equal(llm.calls.length, 2, 'one failed attempt + one reduced retry');
+    assert.equal(out.recommendations[0].error, undefined);
+    assert.equal(out.recommendations[0].judgements.length, 1);
+    assert.ok(
+      llm.calls[1].prompt.length < llm.calls[0].prompt.length,
+      'the retry prompt is smaller',
+    );
+  });
+
   test('empty candidates → empty recommendations, no LLM call', async () => {
     const store = makeStore({ events: [] });
     const llm = stubLlm({ picks: [] });
@@ -1221,6 +1247,73 @@ describe('aiDraft — recommend', () => {
     const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm }));
     assert.equal(out.recommendations[0].judgements.length, 0);
     assert.equal(store.judgements.length, 0);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recommend — duplicate collapsing + cross-section deduplication
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('aiDraft — recommend dedupe', () => {
+  test('candidates sharing a non-null clusterId collapse to one (freshest kept)', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'fresh', title: 'Freshest copy of the story', publishedAt: new Date(now), clusterId: 'c1' }),
+        event({ id: 'older', title: 'Older copy of the story', publishedAt: new Date(now - 60_000), clusterId: 'c1' }),
+        event({ id: 'unique', title: 'A different story', publishedAt: new Date(now - 120_000) }),
+      ],
+    });
+
+    const out = await withPrisma(store, () => recommendCandidates({ now: new Date(now) }));
+
+    assert.deepEqual(out.candidates.map((c) => c.id), ['fresh', 'unique'],
+      'a cluster collapses to its newest copy');
+  });
+
+  test('candidates with identical normalised titles but no clusterId collapse to one', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [
+        event({ id: 'fresh', title: 'NCC issues SIM-swap advisory!', publishedAt: new Date(now) }),
+        event({ id: 'dup', title: 'ncc issues sim swap advisory', publishedAt: new Date(now - 60_000) }),
+      ],
+    });
+
+    const out = await withPrisma(store, () => recommendCandidates({ now: new Date(now) }));
+
+    assert.deepEqual(out.candidates.map((c) => c.id), ['fresh'],
+      'identical titles with no cluster collapse to the newest copy');
+  });
+
+  test('an event picked for section 1 is not offered or picked for section 4', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [event({ id: 'ng', title: 'NCC directive to operators', publishedAt: new Date(now), cyberRegion: 'NG' })],
+    });
+    // The stub always picks index 1; section 4 must never be asked twice.
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.9 }] });
+
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [1, 4], limit: 2, llm }));
+
+    assert.deepEqual(out.recommendations[0].judgements.map((j) => j.eventId), ['ng']);
+    assert.equal(out.recommendations[1].judgements.length, 0, 'section 4 gets nothing');
+    assert.equal(llm.calls.length, 1, 'no second LLM call once the pool is exhausted');
+    for (const call of llm.calls.slice(1)) {
+      assert.equal(call.prompt.includes('NCC directive to operators'), false);
+    }
+  });
+
+  test('the returned judgement carries cyberRegion for frontend labelling', async () => {
+    const now = Date.now();
+    const store = makeStore({
+      events: [event({ id: 'ng', title: 'NCC directive to operators', publishedAt: new Date(now), cyberRegion: 'NG' })],
+    });
+    const llm = stubLlm({ picks: [{ index: 1, reason: 'fits', confidence: 0.9 }] });
+
+    const out = await withPrisma(store, () => recommendEvents({ functionIds: [7], limit: 2, llm }));
+
+    assert.equal(out.recommendations[0].judgements[0].cyberRegion, 'NG');
   });
 });
 
