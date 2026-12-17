@@ -3,10 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { format, formatDistanceToNow } from 'date-fns';
-import { Check, ChevronDown, CloudDownload, RefreshCw, Sparkles, X } from '../components/ui/icons';
+import { ChevronDown, CloudDownload, RefreshCw, Sparkles, X } from '../components/ui/icons';
 import { Button, Input, EmptyState, Skeleton, StaffPageTitle } from '../components/ui';
 import { Modal } from '../components/ui/Modal';
-import AiJudgementCard from '../components/pulse/AiJudgementCard';
 import AiDraftNote, { warningMessage } from '../components/pulse/AiDraftNote';
 import { PulsePreviewModal } from '../components/pulse/PulsePanels';
 import PillarIcon from '../components/pulse/PillarIcon';
@@ -14,11 +13,11 @@ import { PILLARS } from '../lib/pillars';
 import { sectionNumber, parseSeedBody, scaffoldFor } from '../lib/canvasScaffolds';
 import { NEWS_DERIVED_PILLARS } from '../components/pulse/pulseNewsletter';
 import {
-  useAiJudgements, usePulseEvent, usePulseEvents,
+  usePulseEvent, usePulseEvents,
 } from '../hooks/queries';
 import {
-  useAcceptJudgement, useAiDraft, useCreateItemFromEvent,
-  useEditPublish, useReviewPulseEvent, useRejectJudgement,
+  useAiDraft, useCreateItemFromEvent,
+  useEditPublish, useReviewPulseEvent,
   useRunPulseCollection,
 } from '../hooks/mutations';
 import { useAvailablePublishItems, useBriefing, useBriefings, useCreateBriefing } from '../hooks/briefingQueries';
@@ -601,72 +600,6 @@ function WriteOverlay({ open, onClose, mode, source, onSave, busy, error }) {
   );
 }
 
-// ── Review queue modal ───────────────────────────────────────────────────────────
-// Duplicate verdicts only. The recommendation ("Suggestions") pane that used to
-// live here is now absorbed into the edition wizard's step 1, so this modal owns
-// a single queue: the `kind='dedup'` pending judgements.
-
-/** One review pane's loading / error / empty shell around a list of rows. */
-function ReviewPane({ query, emptyTitle, emptyDescription, children }) {
-  const { data, isLoading, isError, refetch } = query;
-  const rows = data ?? [];
-  if (isLoading) {
-    return (
-      <div className="space-y-3">
-        {Array.from({ length: 2 }).map((_, i) => <Skeleton key={i} className="h-24 w-full" />)}
-      </div>
-    );
-  }
-  if (isError) {
-    return (
-      <div className="py-8 text-center">
-        <p className="mb-3 text-sm text-destructive">The review queue could not be loaded.</p>
-        <Button variant="secondary" size="sm" onClick={() => refetch()}>
-          <RefreshCw className="h-4 w-4" />
-          Try again
-        </Button>
-      </div>
-    );
-  }
-  if (rows.length === 0) {
-    return <EmptyState icon={<Check className="h-10 w-10" />} title={emptyTitle} description={emptyDescription} />;
-  }
-  return <div className="space-y-3">{children(rows)}</div>;
-}
-
-function AiReviewModal({ open, onClose }) {
-  const dupQuery = useAiJudgements({ kind: 'dedup', outcome: 'pending' });
-  const accept = useAcceptJudgement();
-  const reject = useRejectJudgement();
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Review queue"
-      description="Duplicate pairs awaiting your verdict."
-      className="max-w-2xl"
-    >
-      <ReviewPane
-        query={dupQuery}
-        emptyTitle="Nothing to review"
-        emptyDescription="No duplicate pairings await review."
-      >
-        {(rows) => rows.map((j) => (
-          <AiJudgementCard
-            key={j.id}
-            judgement={j}
-            onAccept={accept.mutateAsync}
-            onReject={reject.mutateAsync}
-            acceptPending={accept.isPending}
-            rejectPending={reject.isPending}
-          />
-        ))}
-      </ReviewPane>
-    </Modal>
-  );
-}
-
 // ── Page ──────────────────────────────────────────────────────────────────────
 export default function PulseToday() {
   const dayKey = lagosTodayKey();
@@ -678,7 +611,6 @@ export default function PulseToday() {
   const [cyberTier, setCyberTier] = useState('all');
   const [threatIntelOnly, setThreatIntelOnly] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState(null);
-  const [aiOpen, setAiOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   // Whether the preview modal is in Publish mode (footer with send choices).
   // Set when arriving from the wizard Finish (`?publish=1`) or via the header
@@ -764,12 +696,6 @@ export default function PulseToday() {
   const savedDrafts = availableItems.filter((item) =>
     item.createdAt && lagosDayKey(item.createdAt) === dayKey &&
     !emailItems.some((attached) => attached.id === item.id));
-
-  // Pending DUPLICATE judgements count for the header button (hidden while 0).
-  // Recommendations now live in the edition wizard (step 1), so the header badge
-  // reflects only the dedup queue the AI-review modal still owns.
-  const { data: pendingJudgements } = useAiJudgements({ kind: 'dedup', outcome: 'pending' });
-  const pendingCount = pendingJudgements?.length ?? 0;
 
   // Mutations.
   const review = useReviewPulseEvent();
@@ -979,14 +905,6 @@ export default function PulseToday() {
               <CloudDownload className={'h-4 w-4' + (pull.isPending ? ' animate-pulse' : '')} />
               {pull.isPending ? 'Pulling…' : 'Pull latest'}
             </Button>
-            {pendingCount > 0 && (
-              <Button variant="secondary" size="sm" onClick={() => setAiOpen(true)}>
-                Review queue
-                <span className="ml-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-bold text-primary-foreground">
-                  {pendingCount}
-                </span>
-              </Button>
-            )}
             <Button
               variant="secondary"
               size="sm"
@@ -1231,7 +1149,6 @@ export default function PulseToday() {
           addToEmail({ ...payload, eventId: write?.source?.eventId, itemId: payload.itemId ?? write?.source?.itemId })
         }
       />
-      <AiReviewModal open={aiOpen} onClose={() => setAiOpen(false)} />
       <PulsePreviewModal
         open={previewOpen}
         onClose={() => { setPreviewOpen(false); setPreviewPublishMode(false); }}
