@@ -305,10 +305,10 @@ describe('pulse collect: route wiring', () => {
     );
   });
 
-  test('the VPS schedule calls the authenticated collector at 05:00 UTC',async()=>{
+  test('the VPS schedule calls the authenticated collector at 11:00 UTC',async()=>{
     const {readFile}=await import('node:fs/promises');
     const instructions=await readFile(new URL('../../docs/deployment/contabo.md',import.meta.url),'utf8');
-    assert.match(instructions,/0 5 [^\n]+NP_COLLECT_CRON_SECRET[^\n]+\/api\/pulse\/collect\/run/);
+    assert.match(instructions,/0 11 [^\n]+NP_COLLECT_CRON_SECRET[^\n]+\/api\/pulse\/collect\/run/);
   });
 });
 

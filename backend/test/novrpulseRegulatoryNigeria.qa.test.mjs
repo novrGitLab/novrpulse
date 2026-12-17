@@ -431,8 +431,7 @@ describe('QA: 01 with only foreign candidates yields no foreign judgement', () =
     const llm = stubLlm({ picks: [] });
     await withPrisma(store, () => recommendEvents({ functionIds: [1], limit: 3, llm }));
 
-    const offeredLines = llm.calls[0].prompt.split('\n').filter((l) => /^\d+\. TITLE:/.test(l));
-    assert.deepEqual(offeredLines, [], 'no foreign candidate line reaches the section-01 prompt');
+    assert.equal(llm.calls.length, 0, 'an empty section-01 pool skips the LLM entirely');
   });
 });
 
@@ -510,7 +509,8 @@ describe('QA: other sections are unaffected by the 01 restriction', () => {
     const now = Date.now();
     const store = makeStore({
       events: [
-        event({ id: 'g', title: 'Global story 04/08', publishedAt: new Date(now), cyberRegion: 'GLOBAL' }),
+        event({ id: 'g1', title: 'Global regulator fines bank', publishedAt: new Date(now), cyberRegion: 'GLOBAL' }),
+        event({ id: 'g2', title: 'Global chipmaker suffers breach', publishedAt: new Date(now - 30_000), cyberRegion: 'GLOBAL' }),
         event({ id: 'ng', title: 'NG story 04/08', publishedAt: new Date(now - 60_000), cyberRegion: 'NG' }),
       ],
     });
@@ -519,13 +519,13 @@ describe('QA: other sections are unaffected by the 01 restriction', () => {
 
     for (const r of out.recommendations) {
       assert.ok([4, 8].includes(r.functionId));
-      assert.ok(llm.calls.some((c) => c.prompt.includes('Global story 04/08')),
-        `fn${r.functionId} must offer the GLOBAL candidate`);
+      assert.ok(llm.calls.some((c) => /Global (regulator|chipmaker)/.test(c.prompt)),
+        `fn${r.functionId} must offer a GLOBAL candidate`);
     }
-    // The global pick is honoured for 04 and 08.
+    // Cross-section dedup: fn4 picks g1; fn8 then picks the next GLOBAL (g2).
     const byFn = Object.fromEntries(out.recommendations.map((r) => [r.functionId, r.judgements.map((j) => j.eventId)]));
-    assert.deepEqual(byFn[4], ['g']);
-    assert.deepEqual(byFn[8], ['g']);
+    assert.deepEqual(byFn[4], ['g1']);
+    assert.deepEqual(byFn[8], ['g2']);
   });
 
   test('buildRecommendSystem(1) carries the NG-only rule; 04/07/08 do not', () => {
@@ -610,8 +610,7 @@ describe('QA: UNCLASSIFIED candidate is excluded from section 01 (fail-closed)',
     const out = await withPrisma(store, () => recommendEvents({ functionIds: [1], limit: 3, llm }));
 
     assert.deepEqual(out.recommendations[0].judgements, [], 'unclassified candidate is not admitted for 01');
-    assert.ok(!llm.calls[0].prompt.includes('Unclassified regulator-ish story'),
-      'the unclassified candidate is not even offered to section 01');
+    assert.equal(llm.calls.length, 0, 'the unclassified candidate is not even offered to section 01');
   });
 
   test('the same unclassified candidate IS offered and pickable for a non-01 section (fn7)', async () => {
