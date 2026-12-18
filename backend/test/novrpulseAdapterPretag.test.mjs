@@ -1,4 +1,4 @@
-import { test, describe, after } from 'node:test';
+﻿import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { prisma } from '../src/utils/prisma.js';
@@ -11,9 +11,9 @@ const { novrPulseAdapter } = await import('../src/services/novrpulse/adapter.js'
 // shared Prisma singleton's delegates. No DB, no network (the L1 registry is
 // in-process via `getSource`).
 
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 // In-memory stand-ins for the adapter's write path.
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 function makeStore() {
   const events = [];
@@ -57,7 +57,10 @@ function makeStore() {
     },
   };
 
-  const store = { events, raws, pivot, npRawDocument, npEvent, npEventSource };
+  const store = { events, raws, pivot, npRawDocument, npEvent, npEventSource,
+    async $executeRawUnsafe() {},
+    async $queryRaw() { return []; },
+  };
   store.$transaction = async (arg, opts) => {
     void opts;
     return typeof arg === 'function' ? arg(store) : Promise.all(arg);
@@ -100,7 +103,7 @@ function item(over = {}) {
   };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
+// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 describe('adapter storeBatch: deterministic pre-tag', () => {
   test('a cyber keyword sets ONLY isCybersecurity (other flags stay unset)', async () => {
@@ -110,8 +113,8 @@ describe('adapter storeBatch: deterministic pre-tag', () => {
     );
     const ev = store.events[0];
     assert.equal(ev.isCybersecurity, true, 'cyber keyword set');
-    assert.equal(ev.isThreatIntel, undefined, 'no threat keyword → column left unset (NULL)');
-    // 'Lagos' is a Nigeria keyword → the regional cyber tier is NG.
+    assert.equal(ev.isThreatIntel, undefined, 'no threat keyword â†’ column left unset (NULL)');
+    // 'Lagos' is a Nigeria keyword â†’ the regional cyber tier is NG.
     assert.equal(ev.cyberRegion, 'NG');
     // isNigeriaRelated is deprecated and is no longer written.
     assert.equal(ev.isNigeriaRelated, undefined, 'deprecated column not written');
@@ -149,7 +152,7 @@ describe('adapter storeBatch: deterministic pre-tag', () => {
       ]),
     );
     const ev = store.events[0];
-    // 'backdoor' is a threat keyword → isThreatIntel set; the story is not cyber
+    // 'backdoor' is a threat keyword â†’ isThreatIntel set; the story is not cyber
     // by keyword, so isCybersecurity stays NULL and cyberRegion is null.
     assert.equal(ev.isThreatIntel, true);
     assert.equal(ev.isCybersecurity, undefined);
@@ -168,11 +171,27 @@ describe('adapter storeBatch: deterministic pre-tag', () => {
       ]),
     );
     const ev = store.events[0];
-    // Zero obvious cyber keyword → isCybersecurity NULL (the accurate AI pass fills it).
+    // Zero obvious cyber keyword â†’ isCybersecurity NULL (the accurate AI pass fills it).
     assert.equal(ev.isCybersecurity, undefined);
     assert.equal(ev.isThreatIntel, undefined);
     // The NG source suggests the Nigeria cyber tier.
     assert.equal(ev.cyberRegion, 'NG');
     assert.equal(ev.isNigeriaRelated, undefined, 'deprecated column not written');
+  });
+
+  test('sourceSummary is read-only keyword evidence; authored event.summary stays empty', async () => {
+    const store = makeStore();
+    await withPrisma(store, () =>
+      novrPulseAdapter.storeBatch([
+        item({
+          sourceId: 'techcabal',
+          title: 'A quiet weekend in the city',
+          sourceSummary: 'Ransomware hit a Lagos hospital',
+        }),
+      ]),
+    );
+    const ev = store.events[0];
+    assert.equal(ev.isCybersecurity, true, 'source summary participates in keyword pretag');
+    assert.equal(ev.summary, '', 'upstream source summary is not authored event summary');
   });
 });

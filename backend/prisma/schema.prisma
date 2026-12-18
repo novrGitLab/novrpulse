@@ -89,6 +89,9 @@ model NpRawDocument {
   body         String?
   publisherName String?
   contentStatus String?
+  externalId    String?  @map("external_id")
+  sourceSummary String?  @map("source_summary")
+  observedAt    DateTime? @db.Timestamptz(3) @map("observed_at")
 
   eventSources NpEventSource[]
 
@@ -181,6 +184,17 @@ model NpEventSource {
   @@id([eventId, rawDocumentId])
   @@index([rawDocumentId])
   @@map("np_event_source")
+}
+
+// Durable `/v1/items` consumer checkpoint. One row per collector deployment +
+// authenticated entity + fixed stream version. The cursor is the last committed
+// decimal `seq`; the page storage and this advance share one transaction.
+model NpCollectionCursor {
+  streamKey String   @id @map("stream_key")
+  cursor    String   @default("0")
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@map("np_collection_cursor")
 }
 
 // Entity store (plan §3.2, "the moat"). Curated, not model-only: the model

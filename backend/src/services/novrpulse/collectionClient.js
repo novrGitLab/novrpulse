@@ -28,6 +28,166 @@ import config from '../../config/env.js';
 /** The empty-body SHA-256, base64url. Used for GET requests with no body. */
 export const EMPTY_BODY_SHA256 = crypto.createHash('sha256').update('').digest('base64url');
 
+/** Largest cursor the collector accepts (signed 64-bit). */
+export const MAX_SIGNED_BIGINT = 9223372036854775807n;
+
+/** The collector's durable item projection. No other field may pass through. */
+const DURABLE_ITEM_FIELDS = Object.freeze([
+  'sourceCode', 'contentHash', 'externalId', 'title', 'summary', 'body',
+  'contentStatus', 'url', 'canonicalUrl', 'publisherName', 'publishedAt',
+  'observedAt', 'seq',
+]);
+
+function invalidResponse(message) {
+  return new CollectionApiError(message, { code: 'INVALID_RESPONSE' });
+}
+
+/**
+ * Validate and canonicalise a decimal item cursor.
+ *
+ * Accepts a nonnegative decimal string in signed 64-bit range, or an exact
+ * nonnegative safe JS integer as an explicit legacy compatibility path. Unsafe
+ * numbers, negatives, empty strings, exponents and malformed values are
+ * rejected. `seq`/`nextCursor` stay decimal strings end-to-end.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizeItemCursor(value) {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) throw invalidResponse('Invalid item cursor');
+    return String(value);
+  }
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) throw invalidResponse('Invalid item cursor');
+  const parsed = BigInt(value);
+  if (parsed > MAX_SIGNED_BIGINT) throw invalidResponse('Item cursor out of range');
+  return parsed.toString();
+}
+
+/** Validate the page size used for /v1/items (1-200). */
+function normalizeItemLimit(value) {
+  if (!Number.isInteger(value) || value <= 0 || value > 200) {
+    throw invalidResponse('Item page size must be an integer between 1 and 200');
+  }
+  return value;
+}
+
+function isHttpUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isNullableString(value) {
+  return value === null || typeof value === 'string';
+}
+
+function isNullableDate(value) {
+  return value === null || (typeof value === 'string' && !Number.isNaN(Date.parse(value)));
+}
+
+/**
+ * Validate and explicitly project ONE durable item. Unknown fields are refused
+ * so a collector response can never leak arbitrary raw/provider payloads.
+ *
+ * @param {unknown} item
+ * @returns {object}
+ */
+export function projectCollectionItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) throw invalidResponse('Invalid durable item');
+  if (Object.keys(item).some((key) => !DURABLE_ITEM_FIELDS.includes(key))) {
+    throw invalidResponse('Unexpected durable item field');
+  }
+  const {
+    sourceCode, contentHash, externalId, title, summary, body, contentStatus,
+    url, canonicalUrl, publisherName, publishedAt, observedAt, seq,
+  } = item;
+
+  if (typeof sourceCode !== 'string' || !sourceCode) throw invalidResponse('Invalid item sourceCode');
+  // The collector treats a supplied hash as an opaque, case-sensitive value;
+  // preserve a valid one exactly and refuse a weak/malformed one rather than
+  // regenerating evidence here.
+  if (typeof contentHash !== 'string' || !/^[a-f0-9]{32,128}$/i.test(contentHash)) {
+    throw invalidResponse('Invalid item contentHash');
+  }
+  if (typeof title !== 'string') throw invalidResponse('Invalid item title');
+  if (!isNullableString(summary) || !isNullableString(body) || !isNullableString(contentStatus)) {
+    throw invalidResponse('Invalid item text field');
+  }
+  if (!isNullableString(externalId) || !isNullableString(publisherName)) {
+    throw invalidResponse('Invalid item metadata field');
+  }
+  if (typeof url !== 'string' || !isHttpUrl(url)) throw invalidResponse('Invalid item url');
+  if (canonicalUrl !== null && (typeof canonicalUrl !== 'string' || !isHttpUrl(canonicalUrl))) {
+    throw invalidResponse('Invalid item canonicalUrl');
+  }
+  if (!isNullableDate(publishedAt) || !isNullableDate(observedAt)) {
+    throw invalidResponse('Invalid item date');
+  }
+  if (seq === null || seq === undefined) throw invalidResponse('Missing item seq');
+
+  return {
+    sourceCode,
+    contentHash,
+    externalId,
+    title,
+    summary,
+    body,
+    contentStatus,
+    url,
+    canonicalUrl,
+    publisherName,
+    publishedAt,
+    observedAt,
+    seq: normalizeItemCursor(seq),
+  };
+}
+
+/**
+ * Validate one complete `/v1/items` page: strictly increasing seq values above
+ * the requested cursor, a canonical next cursor, and consistent completeness.
+ *
+ * @param {unknown} payload
+ * @param {object} params
+ * @param {unknown} params.after
+ * @param {number} [params.limit=100]
+ * @returns {{ items:object[], nextCursor:string, complete:boolean }}
+ */
+export function validateItemsPage(payload, { after, limit = 100 } = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalidResponse('Invalid item page');
+  if (!Array.isArray(payload.items)) throw invalidResponse('Invalid item page items');
+  if (typeof payload.complete !== 'boolean') throw invalidResponse('Invalid item page completeness');
+
+  const afterCursor = normalizeItemCursor(after);
+  const pageSize = normalizeItemLimit(limit);
+  if (payload.items.length > pageSize) throw invalidResponse('Item page exceeds requested size');
+  if (payload.complete === false && payload.items.length < pageSize) {
+    throw invalidResponse('Incomplete item page is shorter than the requested size');
+  }
+
+  const items = payload.items.map(projectCollectionItem);
+  const afterValue = BigInt(afterCursor);
+  let previous = afterValue;
+  for (const item of items) {
+    const value = BigInt(item.seq);
+    if (value <= previous) throw invalidResponse('Item sequence is not strictly advancing');
+    previous = value;
+  }
+
+  const nextCursor = normalizeItemCursor(payload.nextCursor);
+  if (items.length > 0) {
+    if (nextCursor !== items.at(-1).seq) throw invalidResponse('Item page nextCursor does not match the last item');
+  } else {
+    if (nextCursor !== afterCursor) throw invalidResponse('Empty item page did not preserve the cursor');
+    if (payload.complete !== true) throw invalidResponse('Empty item page cannot be incomplete');
+  }
+
+  return { items, nextCursor, complete: payload.complete };
+}
+
 /** Error carrying the collector's `{ error: { code, message } }` envelope. */
 export class CollectionApiError extends Error {
   /**
@@ -439,6 +599,22 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       if (cursor) query.cursor = cursor;
       if (limit !== undefined) query.limit = limit;
       return send('GET', `/v1/runs/${encodeURIComponent(runId)}/items`, { query });
+    },
+
+    /**
+     * GET /v1/items — one durable page after a decimal cursor (scope runs:read).
+     * The response is explicitly validated and projected before it leaves this
+     * client; arbitrary collector/raw fields are never returned.
+     *
+     * @param {string|number} [after='0']
+     * @param {number} [limit=100]
+     * @returns {Promise<{ items:Array<object>, nextCursor:string, complete:boolean }>}
+     */
+    async getItems(after = '0', limit = 100) {
+      const cursor = normalizeItemCursor(after);
+      const pageSize = normalizeItemLimit(limit);
+      const out = await send('GET', '/v1/items', { query: { after: cursor, limit: pageSize } });
+      return validateItemsPage(out, { after: cursor, limit: pageSize });
     },
   };
   async function listPages(path, key) {

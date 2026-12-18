@@ -1,4 +1,4 @@
-import { test, describe, after } from 'node:test';
+﻿import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotEnv } from './fixtures/qa-synthetic-env.cjs';
 
@@ -50,6 +50,7 @@ function makePrisma() {
   const client = {
     _raws: raws, _events: events, _sources: sources,
     npRawDocument, npEvent, npEventSource,
+    async $executeRawUnsafe() {},
     async $transaction(arg) { return typeof arg === 'function' ? arg(client) : Promise.all(arg); },
   };
   return client;
