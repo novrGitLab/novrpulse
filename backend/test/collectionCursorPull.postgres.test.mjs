@@ -16,21 +16,43 @@ import {
  * Real Prisma + PostgreSQL proof for the manual durable cursor consumer.
  *
  * REQUIRES an explicit isolated LOCAL database:
- *   NOVR_TEST_POSTGRES_URL=postgresql://.../novr_cursor_test_<random>
+ *   NOVR_TEST_POSTGRES_URL=postgresql://.../novr_cursor_test_<suffix>
  *
- * The database must be a throwaway created from a local maintenance connection.
- * This file never connects to a default/production database and never creates a
- * database itself. Migrations must be applied before this file runs.
+ * Safety guard: loopback host only and a database name under the dedicated
+ * `novr_cursor_test_` prefix. This prevents an accidental production, Events or
+ * default Pulse database from being truncated by this suite. The database must
+ * be throwaway and already migrated; this file never creates a database.
  */
 
-const URL = process.env.NOVR_TEST_POSTGRES_URL;
-if (!URL) {
-  throw new Error(
-    'NOVR_TEST_POSTGRES_URL is required: point it at an isolated, migrated LOCAL test database',
-  );
+function readSafeTestDatabaseUrl() {
+  const raw = process.env.NOVR_TEST_POSTGRES_URL;
+  if (!raw) {
+    throw new Error(
+      'NOVR_TEST_POSTGRES_URL is required: point it at an isolated, migrated LOCAL test database',
+    );
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('NOVR_TEST_POSTGRES_URL must be a valid PostgreSQL URL');
+  }
+  if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') {
+    throw new Error('NOVR_TEST_POSTGRES_URL must use the postgresql protocol');
+  }
+  const host = parsed.hostname;
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
+    throw new Error('NOVR_TEST_POSTGRES_URL must target a loopback LOCAL host');
+  }
+  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+  if (!/^novr_cursor_test_[a-z0-9_]+$/.test(databaseName)) {
+    throw new Error('NOVR_TEST_POSTGRES_URL database must start with novr_cursor_test_');
+  }
+  return raw;
 }
 
-const prisma = new PrismaClient({ datasourceUrl: URL });
+const TEST_DATABASE_URL = readSafeTestDatabaseUrl();
+const prisma = new PrismaClient({ datasourceUrl: TEST_DATABASE_URL });
 const DEPLOYMENT = 'pg-test-deployment';
 const ENTITY = 'pg-test-entity';
 const STREAM_KEY = deriveStreamKey({ deploymentId: DEPLOYMENT, entityCode: ENTITY });
