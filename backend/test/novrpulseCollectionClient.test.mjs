@@ -9,6 +9,9 @@ import {
   contentHash,
   computeSignature,
   CollectionApiError,
+  MAX_SIGNED_BIGINT,
+  normalizeItemCursor,
+  validateItemsPage,
 } from '../src/services/novrpulse/collectionClient.js';
 import { pullItemsAndCreateEvents } from '../src/services/novrpulse/collectionPull.js';
 
@@ -329,5 +332,122 @@ describe('pull orchestration: paged items reach the store adapter', () => {
     assert.equal(summary.status, 'partial');
     assert.equal(summary.items, 2);
     assert.equal(summary.stored, 2, 'partial items must be stored, not discarded');
+  });
+});
+
+// ── 5. Durable /v1/items: signed transport + strict validation ────────────────
+
+function durableItem(over = {}) {
+  return {
+    sourceCode: 'cbn',
+    contentHash: 'ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789',
+    externalId: 'guid-1',
+    title: 'Regulator notice',
+    summary: 'A summary',
+    body: null,
+    contentStatus: null,
+    url: 'https://e.test/1',
+    canonicalUrl: null,
+    publisherName: 'CBN',
+    publishedAt: null,
+    observedAt: '2026-01-15T12:00:00.000Z',
+    seq: '9007199254740993',
+    ...over,
+  };
+}
+
+describe('collection client: durable /v1/items', () => {
+  test('HMAC mode signs decimal after/limit and preserves bigint strings', async () => {
+    process.env.NP_COLLECTION_TEST_SECRET = SECRET;
+    let captured;
+    const payload = {
+      items: [durableItem()],
+      nextCursor: '9007199254740993',
+      complete: true,
+    };
+    const client = createCollectionClient(makeConfig(), {
+      fetchImpl: async (url, options) => {
+        captured = { url, options };
+        return {
+          ok: true,
+          status: 200,
+          async text() { return JSON.stringify(payload); },
+        };
+      },
+      now: () => NOW,
+    });
+
+    const page = await client.getItems('0', 1);
+    assert.equal(page.items[0].seq, '9007199254740993');
+    assert.equal(page.nextCursor, '9007199254740993');
+    assert.equal(new URL(captured.url).pathname, '/v1/items');
+    assert.match(new URL(captured.url).search, /after=0/);
+    assert.match(new URL(captured.url).search, /limit=1/);
+    for (const h of ['X-Consumer-Id', 'X-Key-Id', 'X-Date', 'X-Nonce', 'X-Content-SHA256', 'X-Signature']) {
+      assert.ok(captured.options.headers[h], `missing header ${h}`);
+    }
+  });
+
+  test('API key mode sends entity headers and no HMAC signature', async () => {
+    process.env.ITEMS_API_TEST = 'literal-api-key';
+    try {
+      let captured;
+      const client = createCollectionClient(
+        { ...makeConfig(), authMode: 'api_key', apiKeyEnv: 'ITEMS_API_TEST' },
+        {
+          fetchImpl: async (url, options) => {
+            captured = { url, options };
+            return {
+              ok: true,
+              status: 200,
+              async text() {
+                return JSON.stringify({ items: [], nextCursor: '0', complete: true });
+              },
+            };
+          },
+          now: () => NOW,
+        },
+      );
+      await client.getItems('0', 1);
+      assert.equal(captured.options.headers['X-Entity-Code'], 'pulse');
+      assert.equal(captured.options.headers['X-Api-Key'], 'literal-api-key');
+      assert.equal(captured.options.headers['X-Signature'], undefined);
+    } finally {
+      delete process.env.ITEMS_API_TEST;
+    }
+  });
+
+  test('safe legacy numeric cursors are accepted explicitly; unsafe bigints are refused', () => {
+    assert.equal(normalizeItemCursor(5), '5');
+    assert.equal(normalizeItemCursor('000'), '0');
+    assert.equal(normalizeItemCursor(String(MAX_SIGNED_BIGINT)), String(MAX_SIGNED_BIGINT));
+    assert.throws(() => normalizeItemCursor(Number.MAX_SAFE_INTEGER + 1), /cursor/i);
+    assert.throws(() => normalizeItemCursor(-1), /cursor/i);
+    assert.throws(() => normalizeItemCursor('9223372036854775808'), /cursor/i);
+    assert.throws(() => normalizeItemCursor('1e3'), /cursor/i);
+  });
+
+  test('page validation rejects disorder, non-advancing cursors, and inconsistent completeness', () => {
+    const one = durableItem({ seq: '2', url: 'https://e.test/2' });
+    const two = durableItem({ seq: '3', url: 'https://e.test/3' });
+
+    assert.throws(
+      () => validateItemsPage({ items: [two, one], nextCursor: '2', complete: true }, { after: '1', limit: 2 }),
+      /advancing/i,
+    );
+    assert.throws(
+      () => validateItemsPage({ items: [one, two], nextCursor: '2', complete: true }, { after: '1', limit: 2 }),
+      /nextCursor/i,
+    );
+    assert.throws(
+      () => validateItemsPage({ items: [], nextCursor: '1', complete: false }, { after: '1', limit: 2 }),
+      /incomplete/i,
+    );
+    assert.throws(
+      () => validateItemsPage({ items: [durableItem({ raw: { secret: true } })], nextCursor: '9007199254740993', complete: true }, { after: '0', limit: 1 }),
+      /field/i,
+    );
+    const ok = validateItemsPage({ items: [one, two], nextCursor: '3', complete: true }, { after: '1', limit: 2 });
+    assert.deepEqual(ok.items.map((i) => i.seq), ['2', '3']);
   });
 });

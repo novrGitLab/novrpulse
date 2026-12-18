@@ -347,6 +347,14 @@ export const config = {
       enabled: (process.env.NP_COLLECTION_ENABLED ?? 'false').toLowerCase() === 'true',
       entitySources: (process.env.NP_COLLECTION_ENTITY_SOURCES ?? 'false').toLowerCase() === 'true',
 
+      // Manual durable cursor consumer (`/v1/items`). OFF by default; there is
+      // no route, timer or scheduler wiring. The deployment id is an explicit,
+      // stable collector deployment identity (not a key id or secret) and is
+      // required before any cursor access.
+      cursorEnabled: (process.env.NP_COLLECTION_CURSOR_ENABLED ?? 'false').toLowerCase() === 'true',
+      deploymentId: process.env.NP_COLLECTION_DEPLOYMENT_ID || '',
+      cursorMaxPages: asInt('NP_COLLECTION_CURSOR_MAX_PAGES', 100),
+
       baseUrl: process.env.NP_COLLECTION_BASE_URL || 'http://localhost:4100',
       consumerId: process.env.NP_COLLECTION_CONSUMER_ID || '',
       keyId: process.env.NP_COLLECTION_KEY_ID || '',

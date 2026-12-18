@@ -18,6 +18,7 @@
     "collect": "node scripts/collect.mjs",
     "collect:store": "node scripts/collect-store.mjs",
     "collect:pull": "node scripts/collect-pull.mjs",
+    "collect:cursor": "node scripts/collect-cursor-pull.mjs",
     "sources": "node scripts/sources.mjs",
     "understand": "node scripts/understand.mjs",
     "dedup": "node scripts/dedup.mjs",

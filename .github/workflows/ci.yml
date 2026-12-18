@@ -84,11 +84,24 @@ jobs:
       - name: Test @novr/ingest (deterministic gate, 118 tests)
         run: npm -w @novr/ingest test
 
+      - name: Provision durable cursor test database
+        env:
+          PGPASSWORD: test_database_only
+          CURSOR_DATABASE_URL: postgresql://postgres:test_database_only@127.0.0.1:5432/novr_cursor_test_ci
+        run: |
+          set -euo pipefail
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 \
+            --command='DROP DATABASE IF EXISTS novr_cursor_test_ci WITH (FORCE);'
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 \
+            --command='CREATE DATABASE novr_cursor_test_ci;'
+          DATABASE_URL="$CURSOR_DATABASE_URL" DIRECT_URL="$CURSOR_DATABASE_URL" npm run db:migrate
+
       - name: Migrate the test database and run the backend suite
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://postgres:test_database_only@127.0.0.1:5432/pulse
           DIRECT_URL: postgresql://postgres:test_database_only@127.0.0.1:5432/pulse
+          NOVR_TEST_POSTGRES_URL: postgresql://postgres:test_database_only@127.0.0.1:5432/novr_cursor_test_ci
           NP_LLM_API_KEY: test-double-only
           NP_LLM_BASE_URL: http://127.0.0.1:9/v1
           NP_LLM_ALLOW_LOCAL_BASE_URL: "true"
@@ -97,6 +110,14 @@ jobs:
         run: |
           npm run db:migrate
           npm -w backend test
+
+      - name: Drop durable cursor test database
+        if: always()
+        env:
+          PGPASSWORD: test_database_only
+        run: |
+          psql --host=127.0.0.1 --username=postgres --dbname=postgres --set=ON_ERROR_STOP=1 \
+            --command='DROP DATABASE IF EXISTS novr_cursor_test_ci WITH (FORCE);'
 
       - name: Lint the Next.js application
         run: npm -w frontend run lint
