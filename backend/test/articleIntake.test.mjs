@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { prisma } from '../src/utils/prisma.js';
 import { articleIntakeQueue, triageArticle } from '../src/services/articleReview.js';
 
-test('incoming article queue includes unclassified arrivals and orders by arrival', async () => {
+test('incoming article queue includes unclassified arrivals and puts the latest published stories first', async () => {
   const original = prisma.npEvent;
   let query;
   prisma.npEvent = {
@@ -23,7 +23,11 @@ test('incoming article queue includes unclassified arrivals and orders by arriva
     assert.equal(query.where.reviewStatus, 'new');
     assert.equal(query.where.isCybersecurity, undefined);
     assert.equal(query.where.publishedAt, undefined);
-    assert.deepEqual(query.orderBy, [{ createdAt: 'desc' }, { id: 'desc' }]);
+    assert.deepEqual(query.orderBy, [
+      { publishedAt: { sort: 'desc', nulls: 'last' } },
+      { createdAt: 'desc' },
+      { id: 'desc' },
+    ]);
   } finally {
     prisma.npEvent = original;
   }

@@ -238,7 +238,7 @@ export async function articleIntakeQueue(after, search) {
       ...intakeCandidate(),
       ...(search && { title: { contains: search, mode: 'insensitive' } }),
     },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    orderBy: [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
     take: 21,
     ...(after && { cursor: { id: after }, skip: 1 }),
     select: {
