@@ -1,7 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../src/utils/prisma.js';
-import { articleIntakeQueue, triageArticle } from '../src/services/articleReview.js';
+import { articleIntakeQueue, articleQueue, triageArticle } from '../src/services/articleReview.js';
+
+test('the article review list only queries eligible cybersecurity stories and shows publisher attribution', async (t) => {
+  const original = prisma.npEvent;
+  t.after(() => { prisma.npEvent = original; });
+  let query;
+  prisma.npEvent = {
+    findMany: async (args) => {
+      query = args;
+      return [{
+        id: 'story-1', title: 'Security advisory', articleDraft: null,
+        sources: [{ rawDocument: { publisherName: 'Original publisher', source: { name: 'Collector feed' } } }],
+      }];
+    },
+  };
+  const result = await articleQueue(undefined, 'advisory');
+  assert.equal(query.where.isCybersecurity, true);
+  assert.deepEqual(query.where.reviewStatus, { not: 'dismissed' });
+  assert.ok(query.where.publishedAt.lte instanceof Date);
+  assert.deepEqual(query.orderBy, [{ publishedAt: 'desc' }, { id: 'desc' }]);
+  assert.equal(result.items[0].source, 'Original publisher');
+  assert.equal(result.items[0].hasDraft, false);
+  assert.equal(result.items[0].sources, undefined);
+});
 
 test('incoming article queue includes unclassified arrivals and puts the latest published stories first', async () => {
   const original = prisma.npEvent;

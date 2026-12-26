@@ -227,7 +227,6 @@ export const config = {
     // configured, and a production publish then fails closed with
     // NO_SEGMENT_CONFIGURED (owner requirement 2026-11-25).
     pulseSegment: process.env.NP_PULSE_SEGMENT || '',
-    breakingAiDailyLimit: Math.max(0, Math.min(100, asInt('NP_BREAKING_AI_DAILY_LIMIT', 20))),
 
     // Dedup auto-merge: when on (default), a `same_story` verdict at or above
     // `NP_DEDUP_AUTO_MERGE_CONFIDENCE` is ACCEPTED and grouped immediately —

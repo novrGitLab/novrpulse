@@ -7,7 +7,6 @@ import {
   articleQueue,
   articleIntakeQueue,
   triageArticle,
-  requestBreakingSuggestion,
   reviewRecord,
   generateArticle,
   saveArticle,
@@ -18,15 +17,14 @@ import { rejectedStories, restoreStory } from '../services/rejectedStories.js';
 
 const router = Router();
 const queueQuery = Joi.object({ after: Joi.string().uuid(), search: Joi.string().trim().max(120) });
-const intakeQuery = queueQuery.keys({ fastLane: Joi.string().valid('priority', 'unclear') });
 function admin(req, res, next) {
   return next(req.user.role === 'ADMIN' ? undefined : Forbidden('Administrator access required.'));
 }
-function readQueue(list, query = queueQuery) {
+function readQueue(list) {
   return asyncHandler(async (req, res) => {
-    const { value, error } = query.validate(req.query);
+    const { value, error } = queueQuery.validate(req.query);
     if (error) throw BadRequest('Invalid search or page.');
-    res.json(await list(value.after, value.search, value.fastLane));
+    res.json(await list(value.after, value.search));
   });
 }
 const uuid = Joi.string().uuid().required();
@@ -41,14 +39,7 @@ router.param('id', (req, res, next, id) =>
   next(uuid.validate(id).error ? BadRequest('Invalid story ID.') : undefined),
 );
 router.get('/', readQueue(articleQueue));
-router.get('/incoming', readQueue(articleIntakeQueue, intakeQuery));
-router.post(
-  '/incoming/:id/breaking-suggestion',
-  asyncHandler(async (req, res) => {
-    if (!['ADMIN', 'SENDER'].includes(req.user.role)) throw Forbidden('Editorial access required.');
-    res.json(await requestBreakingSuggestion(req.params.id));
-  }),
-);
+router.get('/incoming', readQueue(articleIntakeQueue));
 router.patch(
   '/incoming/:id',
   asyncHandler(async (req, res) => {
@@ -57,7 +48,6 @@ router.patch(
       decision: Joi.string().valid('cyber', 'dismiss').required(),
       region: Joi.string().valid('NG', 'AF', 'GLOBAL').when('decision', { is: 'cyber', then: Joi.required(), otherwise: Joi.forbidden() }),
       isThreatIntel: Joi.boolean().default(false),
-      isBreaking: Joi.boolean().when('decision', { is: 'cyber', then: Joi.optional(), otherwise: Joi.forbidden() }),
     }).validate(req.body);
     if (error) throw BadRequest('Invalid review decision.');
     res.json(await triageArticle(req.params.id, value));

@@ -934,7 +934,7 @@ export default function PulseToday() {
               <li><strong>Build the edition.</strong> Select Use beside a story to choose a newsletter section, or open Build today’s edition to review suggestions section by section. Use Write your own for an original piece.</li>
               <li><strong>Review and send.</strong> Open a piece under In today’s email to edit it. Select Send to open the delivery preview, review each section, and send yourself a test email before confirming the subscriber send.</li>
             </ol>
-            <p>To screen new arrivals or publish a story to the website, go to <Link className="text-highlight underline" href="/articles">Article review</Link>.</p>
+            <p>To prepare a cybersecurity story for the website, go to <Link className="text-highlight underline" href="/articles">Article review</Link>.</p>
           </WorkflowGuide>
         </div>
 
@@ -1011,7 +1011,7 @@ export default function PulseToday() {
               <EmptyState
                 title="No cybersecurity stories in today’s wire yet"
                 description="The wire shows stories flagged as cybersecurity and published today in Lagos time."
-                action={<Link className="text-sm text-highlight underline" href="/articles">Review incoming stories</Link>}
+                  action={<Link className="text-sm text-highlight underline" href="/articles">Browse cybersecurity stories in Article Review</Link>}
               />
             )
           ) : (
