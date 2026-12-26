@@ -1002,10 +1002,18 @@ export default function PulseToday() {
               </Button>
             </div>
           ) : filteredEvents.length === 0 ? (
-            <EmptyState
-              title="Nothing in today's news"
-              description="No stories match today. Try clearing the search, or refresh."
-            />
+            query.trim() || cyberTier !== 'all' || threatIntelOnly ? (
+              <EmptyState
+                title="No stories match these filters"
+                description="Clear your search or change the filters to see more of today’s stories."
+              />
+            ) : (
+              <EmptyState
+                title="No cybersecurity stories in today’s wire yet"
+                description="The wire shows stories flagged as cybersecurity and published today in Lagos time."
+                action={<Link className="text-sm text-highlight underline" href="/articles">Review incoming stories</Link>}
+              />
+            )
           ) : (
             <ul>
               {filteredEvents.map((event) => {

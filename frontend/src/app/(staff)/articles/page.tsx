@@ -90,7 +90,7 @@ export default function Articles() {
       </div>
       <p className="text-sm text-muted-foreground">
         {lane === 'incoming'
-          ? 'Start here. Read the publisher report, then confirm that it covers cybersecurity or dismiss it.'
+          ? 'Newest publication dates first. Open the publisher report, then confirm that it covers cybersecurity or dismiss it.'
           : 'Open a story to prepare or edit its website draft, or to review the published article.'}
       </p>
       <form
