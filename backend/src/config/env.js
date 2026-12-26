@@ -355,6 +355,16 @@ export const config = {
       deploymentId: process.env.NP_COLLECTION_DEPLOYMENT_ID || '',
       cursorMaxPages: asInt('NP_COLLECTION_CURSOR_MAX_PAGES', 100),
 
+      // Background cursor worker (minute pilot). OFF by default: no timer is
+      // created unless every gate below is explicitly enabled. `pilotMode` is
+      // selected purely by the presence of a pilot manifest path; while it is
+      // set the legacy manual/cron collection path fails closed (see
+      // pulseController) so policy is never bypassed.
+      cursorWorkerEnabled: (process.env.NP_COLLECTION_CURSOR_WORKER_ENABLED ?? 'false').toLowerCase() === 'true',
+      cursorBootstrapCompleted: (process.env.NP_COLLECTION_CURSOR_BOOTSTRAP_COMPLETED ?? 'false').toLowerCase() === 'true',
+      pilotConfigPath: process.env.NP_COLLECTION_PILOT_CONFIG_PATH || '',
+      pilotMode: Boolean(process.env.NP_COLLECTION_PILOT_CONFIG_PATH || ''),
+
       baseUrl: process.env.NP_COLLECTION_BASE_URL || 'http://localhost:4100',
       consumerId: process.env.NP_COLLECTION_CONSUMER_ID || '',
       keyId: process.env.NP_COLLECTION_KEY_ID || '',

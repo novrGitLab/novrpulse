@@ -651,6 +651,14 @@ export async function runPulseCollection(req, res) {
     throw Unauthorized('Unauthorized');
   }
 
+  // PILOT MODE fail-closed: while a pilot manifest path is configured the
+  // legacy manual/cron collection path is disabled entirely (before start,
+  // during and after expiry — pilotMode stays selected). It must never call
+  // runCollection or classification, or it would bypass pilot policy.
+  if (config.novrpulse.collection.pilotMode) {
+    throw Conflict('PILOT_MODE_LEGACY_COLLECTION_DISABLED');
+  }
+
   let body;
   try {
     body = await collectSchema.validateAsync(req.body ?? {}, { convert: true, stripUnknown: true });
@@ -731,6 +739,7 @@ export { listSchema, reviewSchema, collectSchema, purgeSchema, serializeCard, ex
 /** Admin/cron auth is checked before starting work or exposing pass status. */
 export async function startPulsePass(req,res){
  await attachOptionalUser(req);if(!isPulseCollectAuthorized(req))throw Unauthorized('Unauthorized');
+ if(config.novrpulse.collection.pilotMode)throw Conflict('PILOT_MODE_LEGACY_COLLECTION_DISABLED');
  try{await collectSchema.validateAsync(req.body??{}, {convert:true,stripUnknown:true});}catch(err){if(err.isJoi)throw BadRequest(err.message);throw err;}
  const job=passStore.start(()=>runPulseCollection(req,{json:value=>value}));
  return res.status(202).json({id:job.id,status:job.status});

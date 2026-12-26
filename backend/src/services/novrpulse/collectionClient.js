@@ -403,6 +403,19 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
   const now = deps.now ?? (() => Date.now());
   const logger = deps.logger;
+  // Worker-only knobs. Defaults preserve the existing client exactly: GETs may
+  // retry twice and Retry-After is capped at 30 seconds. A worker sets
+  // `retry:false` and a tick AbortSignal so it owns the retry/cooldown policy.
+  const retryEnabled = deps.retry !== false;
+  const maxRetries = Number.isInteger(deps.maxRetries) ? Math.max(0, deps.maxRetries) : 2;
+  const budgetMs = Number.isFinite(deps.budgetMs) && deps.budgetMs > 0 ? deps.budgetMs : null;
+  // Legacy default caps Retry-After at 30s. A worker (retry:false) owns the
+  // cooldown, so the server's absolute Retry-After is preserved verbatim and the
+  // worker defers rather than retrying early.
+  const retryAfterMaxMs = deps.retry === false
+    ? Infinity
+    : (Number.isFinite(deps.retryAfterMaxMs) ? deps.retryAfterMaxMs : 30_000);
+  const clientSignal = deps.signal;
 
   if (!cfg) throw new CollectionTransportError('novrpulse.collection is not configured', { configError: true });
   // Trust boundary: the base URL is operator-configured but is still validated
@@ -434,16 +447,31 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
    * @returns {Promise<object>} the parsed JSON body
    */
   async function send(method, pathname, options = {}) {
+    const startedAt = Date.now();
+    const signal = options.signal ?? clientSignal;
+    const attemptsAllowed = retryEnabled ? maxRetries : 0;
     for (let attempt = 0; ; attempt += 1) {
       try { return await sendOnce(method, pathname, options); }
       catch (error) {
+        if (signal?.aborted) {
+          error.aborted = true;
+          throw error;
+        }
         const retryable = (error instanceof CollectionTransportError && !error.configError) || error.status === 429 || error.status >= 500;
-        if (method !== 'GET' || !retryable || attempt >= 2) throw error;
-        await new Promise((resolve) => setTimeout(resolve, error.retryAfterMs ?? 500 * (2 ** attempt)));
+        if (method !== 'GET' || !retryable || attempt >= attemptsAllowed) throw error;
+        const delay = error.retryAfterMs ?? 500 * (2 ** attempt);
+        if (budgetMs !== null && Date.now() - startedAt + delay >= budgetMs) throw error;
+        try {
+          await sleepWithSignal(delay, signal);
+        } catch (sleepError) {
+          sleepError.aborted = true;
+          throw sleepError;
+        }
       }
     }
   }
-  async function sendOnce(method, pathname, { query, body } = {}) {
+  async function sendOnce(method, pathname, { query, body, signal: callSignal } = {}) {
+    const startedAt = Date.now();
     const url = new URL(pathname, base);
     const bodyText = body === undefined ? '' : JSON.stringify(body);
     // Sign the query exactly as it is sent on the wire: `rawQuery` is set as the
@@ -480,8 +508,23 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       throw new CollectionTransportError(`Unsafe collection baseUrl: ${err.message}`, { cause: err, configError: true });
     }
 
+    const externalSignal = callSignal ?? clientSignal;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+    const forwardAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', forwardAbort, { once: true });
+    }
+    // Cancelled before anything was sent: fail without calling fetch at all.
+    if (externalSignal?.aborted) {
+      logger?.warn?.({ method, path, status: 'aborted' }, 'collection request aborted');
+      const error = new CollectionTransportError(`collection ${method} ${path} aborted`);
+      error.aborted = true;
+      throw error;
+    }
+    const remainingBudget = budgetMs === null ? null : Math.max(0, budgetMs - (Date.now() - startedAt));
+    const timeoutMs = remainingBudget === null ? cfg.timeoutMs : Math.min(cfg.timeoutMs, remainingBudget);
+    const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
     let res;
     try {
       res = await fetchImpl(url.toString(), {
@@ -492,14 +535,21 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
         signal: controller.signal,
       });
     } catch (err) {
+      if (externalSignal?.aborted) {
+        logger?.warn?.({ method, path, status: 'aborted' }, 'collection request aborted');
+        const error = new CollectionTransportError(`collection ${method} ${path} aborted`, { cause: err });
+        error.aborted = true;
+        throw error;
+      }
       const aborted = err?.name === 'AbortError';
       logger?.warn?.({ method, path, status: aborted ? 'timeout' : 'error' }, 'collection request failed');
       throw new CollectionTransportError(
-        aborted ? `collection ${method} ${path} timed out after ${cfg.timeoutMs}ms` : `collection ${method} ${path} failed: ${err.message}`,
+        aborted ? `collection ${method} ${path} timed out after ${timeoutMs}ms` : `collection ${method} ${path} failed: ${err.message}`,
         { cause: err },
       );
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener?.('abort', forwardAbort);
     }
 
     const parsed = await safeJson(res);
@@ -513,7 +563,7 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       const retryAfter = res.headers?.get?.('retry-after');
       if (retryAfter) {
         const milliseconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
-        if (Number.isFinite(milliseconds)) error.retryAfterMs = Math.max(0, Math.min(milliseconds, 30000));
+        if (Number.isFinite(milliseconds)) error.retryAfterMs = Math.max(0, Math.min(milliseconds, retryAfterMaxMs));
       }
       throw error;
     }
@@ -537,8 +587,8 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
       const out = await send('PATCH', `/v1/provider-credentials/${encodeURIComponent(id)}`, { body: changes });
       return { credential: providerCredentialMetadata(out.credential) };
     },
-    async listSources() {
-      return listPages('/v1/sources', 'sources');
+    async listSources(options = {}) {
+      return listPages('/v1/sources', 'sources', options);
     },
     async listLicences() {
       return listPages('/v1/licences', 'licences');
@@ -610,18 +660,18 @@ export function createCollectionClient(cfg = config.novrpulse?.collection, deps 
      * @param {number} [limit=100]
      * @returns {Promise<{ items:Array<object>, nextCursor:string, complete:boolean }>}
      */
-    async getItems(after = '0', limit = 100) {
+    async getItems(after = '0', limit = 100, options = {}) {
       const cursor = normalizeItemCursor(after);
       const pageSize = normalizeItemLimit(limit);
-      const out = await send('GET', '/v1/items', { query: { after: cursor, limit: pageSize } });
+      const out = await send('GET', '/v1/items', { query: { after: cursor, limit: pageSize }, signal: options.signal });
       return validateItemsPage(out, { after: cursor, limit: pageSize });
     },
   };
-  async function listPages(path, key) {
+  async function listPages(path, key, options = {}) {
     const rows = [];
     let offset = 0;
     for (let page = 0; page < 1000; page += 1) {
-      const result = await send('GET', path, { query: { limit: 100, offset } });
+      const result = await send('GET', path, { query: { limit: 100, offset }, signal: options.signal });
       if (!Array.isArray(result[key])) throw new CollectionApiError('Invalid collector source listing', { code: 'INVALID_RESPONSE' });
       rows.push(...result[key]);
       if (result.nextOffset === null) return rows;
@@ -657,6 +707,42 @@ function buildRawQuery(query) {
     parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
   }
   return parts.join('&');
+}
+
+/**
+ * Abortable sleep used between bounded retries. Always clears its timer and
+ * removes its abort listener, so no timer or listener is leaked.
+ *
+ * @param {number} delayMs
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+function sleepWithSignal(delayMs, signal) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      const error = new Error('sleep aborted');
+      error.name = 'AbortError';
+      error.aborted = true;
+      reject(error);
+    };
+    if (signal?.aborted) {
+      const error = new Error('sleep aborted');
+      error.name = 'AbortError';
+      error.aborted = true;
+      reject(error);
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, Math.max(0, delayMs));
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
 }
 
 /** Parse a response body as JSON without throwing on an empty/invalid body. */
