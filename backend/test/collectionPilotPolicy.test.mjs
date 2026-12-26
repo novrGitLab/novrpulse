@@ -28,11 +28,10 @@ import {
 const ENTITY = 'pulse-demo';
 
 const SOURCE_FIXTURES = Object.freeze([
-  { sourceCode: 'cbn', endpointUrl: 'https://www.cbn.example/rss', intervalSeconds: 600, dailyAttemptCap: 144 },
-  { sourceCode: 'google-news', endpointUrl: 'https://news.google.example/rss?hl=en', intervalSeconds: 600, dailyAttemptCap: 144 },
-  { sourceCode: 'techcabal', endpointUrl: 'https://techcabal.example/feed/', intervalSeconds: 900, dailyAttemptCap: 96 },
-  { sourceCode: 'premium-times', endpointUrl: 'https://premiumtimes.example/rss', intervalSeconds: 900, dailyAttemptCap: 96 },
-  { sourceCode: 'businessday', endpointUrl: 'https://businessday.example/rss', intervalSeconds: 600, dailyAttemptCap: 144 },
+  { sourceCode: 'therecord', endpointUrl: 'https://therecord.media/feed', intervalSeconds: 900, dailyAttemptCap: 96 },
+  { sourceCode: 'cyberscoop', endpointUrl: 'https://cyberscoop.com/feed/', intervalSeconds: 900, dailyAttemptCap: 96 },
+  { sourceCode: 'techcabal', endpointUrl: 'https://techcabal.com/feed/', intervalSeconds: 900, dailyAttemptCap: 96 },
+  { sourceCode: 'bleepingcomputer', endpointUrl: 'https://www.bleepingcomputer.com/feed/', intervalSeconds: 900, dailyAttemptCap: 96 },
 ]);
 
 function baseManifest(over = {}) {
@@ -79,7 +78,7 @@ describe('pilot manifest: happy path and normalisation', () => {
     assert.equal(manifest.pilotId, 'minute-pilot-1');
     assert.equal(manifest.schemaVersion, 1);
     assert.deepEqual(manifest.entityCodes, [ENTITY]);
-    assert.equal(manifest.sources.length, 5);
+    assert.equal(manifest.sources.length, 4);
     assert.equal(manifest.startsAtMs, Date.parse('2026-01-15T00:00:00.000Z'));
     assert.equal(manifest.expiresAtMs, Date.parse('2026-01-16T00:00:00.000Z'));
     assert.equal(manifest.publishedNotBeforeMs, manifest.startsAtMs);
@@ -166,8 +165,8 @@ describe('pilot manifest: strict UTC window and timing', () => {
 });
 
 describe('pilot manifest: source pinning and rejections', () => {
-  test('exactly five sources are required', () => {
-    throwsCode(() => validatePilotManifest(baseManifest({ sources: SOURCE_FIXTURES.slice(0, 4).map((s) => ({ entityCode: ENTITY, ...s })) })), 'PILOT_SOURCES_COUNT_INVALID');
+  test('exactly four sources are required', () => {
+    throwsCode(() => validatePilotManifest(baseManifest({ sources: SOURCE_FIXTURES.slice(0, 3).map((s) => ({ entityCode: ENTITY, ...s })) })), 'PILOT_SOURCES_COUNT_INVALID');
   });
 
   test('endpoint must be HTTPS with no userinfo and no fragment', () => {
@@ -176,9 +175,9 @@ describe('pilot manifest: source pinning and rejections', () => {
       m.sources[0].endpointUrl = endpointUrl;
       return m;
     };
-    throwsCode(() => validatePilotManifest(one('http://www.cbn.example/rss')), 'PILOT_URL_NOT_HTTPS');
-    throwsCode(() => validatePilotManifest(one('https://user:pass@www.cbn.example/rss')), 'PILOT_URL_USERINFO');
-    throwsCode(() => validatePilotManifest(one('https://www.cbn.example/rss#frag')), 'PILOT_URL_FRAGMENT');
+    throwsCode(() => validatePilotManifest(one('http://www.therecord.media/feed')), 'PILOT_URL_NOT_HTTPS');
+    throwsCode(() => validatePilotManifest(one('https://user:pass@www.therecord.media/feed')), 'PILOT_URL_USERINFO');
+    throwsCode(() => validatePilotManifest(one('https://www.therecord.media/feed#frag')), 'PILOT_URL_FRAGMENT');
     throwsCode(() => validatePilotManifest(one('not a url')), 'PILOT_URL_INVALID');
     // A query and a trailing slash are part of the pinned URL and are allowed.
     assert.doesNotThrow(() => validatePilotManifest(baseManifest()));
@@ -203,7 +202,7 @@ describe('pilot manifest: source pinning and rejections', () => {
 
   test('duplicate normalized hosts are rejected (case and trailing dot)', () => {
     const m = baseManifest();
-    m.sources[1].endpointUrl = 'https://WWW.CBN.EXAMPLE./other';
+    m.sources[1].endpointUrl = 'https://WWW.THERECORD.MEDIA./other';
     m.sources[1].intervalSeconds = 600;
     m.sources[1].dailyAttemptCap = 144;
     throwsCode(() => validatePilotManifest(m), 'PILOT_DUPLICATE_HOST');
@@ -217,12 +216,12 @@ describe('pilot manifest: source pinning and rejections', () => {
   });
 });
 
-describe('pilot inventory: exact five, enabled rss-v1, pinned URL, no credential', () => {
+describe('pilot inventory: exact four, enabled rss-v1, pinned URL, no credential', () => {
   test('a matching inventory is accepted', () => {
     const manifest = validatePilotManifest(baseManifest());
     const result = validatePilotInventory(manifest, sourceRows());
-    assert.equal(result.sources.length, 5);
-    assert.equal(result.byCode.get('cbn').sourceCode, 'cbn');
+    assert.equal(result.sources.length, 4);
+    assert.equal(result.byCode.get('therecord').sourceCode, 'therecord');
   });
 
   test('extra non-pilot sources such as techcabal-cyber are ignored, not selected', () => {
@@ -241,38 +240,38 @@ describe('pilot inventory: exact five, enabled rss-v1, pinned URL, no credential
     assert.equal(result.sources.some((s) => s.sourceCode === 'techcabal-cyber'), false);
   });
 
-  test('a missing pinned source (e.g. Google) blocks activation', () => {
+  test('a missing pinned source (e.g. bleepingcomputer) blocks activation', () => {
     const manifest = validatePilotManifest(baseManifest());
-    const rows = sourceRows().filter((r) => r.sourceCode !== 'google-news');
+    const rows = sourceRows().filter((r) => r.sourceCode !== 'bleepingcomputer');
     throwsCode(
       () => validatePilotInventory(manifest, rows),
       'PILOT_SOURCE_MISSING',
-      (err) => err.sourceCode === 'google-news',
+      (err) => err.sourceCode === 'bleepingcomputer',
     );
   });
 
   test('disabled, non-rss-v1 and re-pointed sources are rejected', () => {
     const manifest = validatePilotManifest(baseManifest());
-    const disabled = sourceRows().map((r) => (r.sourceCode === 'cbn' ? { ...r, enabled: false } : r));
+    const disabled = sourceRows().map((r) => (r.sourceCode === 'therecord' ? { ...r, enabled: false } : r));
     throwsCode(() => validatePilotInventory(manifest, disabled), 'PILOT_SOURCE_DISABLED');
 
-    const wrongAdapter = sourceRows().map((r) => (r.sourceCode === 'cbn' ? { ...r, adapterKey: 'json-api-v1' } : r));
+    const wrongAdapter = sourceRows().map((r) => (r.sourceCode === 'therecord' ? { ...r, adapterKey: 'json-api-v1' } : r));
     throwsCode(() => validatePilotInventory(manifest, wrongAdapter), 'PILOT_SOURCE_ADAPTER_INVALID');
 
-    const moved = sourceRows().map((r) => (r.sourceCode === 'google-news' ? { ...r, endpointUrl: 'https://news.google.example/rss' } : r));
+    const moved = sourceRows().map((r) => (r.sourceCode === 'cyberscoop' ? { ...r, endpointUrl: 'https://cyberscoop.com/other' } : r));
     throwsCode(() => validatePilotInventory(manifest, moved), 'PILOT_SOURCE_URL_MISMATCH');
   });
 
   test('inventory must not compose an additional query', () => {
     const manifest = validatePilotManifest(baseManifest());
-    const rows = sourceRows().map((r) => (r.sourceCode === 'cbn' ? { ...r, request: { method: 'GET', query: { extra: '1' } } } : r));
+    const rows = sourceRows().map((r) => (r.sourceCode === 'therecord' ? { ...r, request: { method: 'GET', query: { extra: '1' } } } : r));
     throwsCode(() => validatePilotInventory(manifest, rows), 'PILOT_SOURCE_REQUEST_QUERY');
   });
 
   test('credentialId absence is an explicit contract gap; non-null is rejected', () => {
     const manifest = validatePilotManifest(baseManifest());
     const missing = sourceRows().map((r) => {
-      if (r.sourceCode !== 'cbn') return r;
+      if (r.sourceCode !== 'therecord') return r;
       const copy = { ...r };
       delete copy.credentialId;
       return copy;
@@ -280,10 +279,10 @@ describe('pilot inventory: exact five, enabled rss-v1, pinned URL, no credential
     throwsCode(
       () => validatePilotInventory(manifest, missing),
       'PILOT_SOURCE_CREDENTIAL_STATE_UNKNOWN',
-      (err) => err.contractGap === true && err.sourceCode === 'cbn',
+      (err) => err.contractGap === true && err.sourceCode === 'therecord',
     );
 
-    const attached = sourceRows().map((r) => (r.sourceCode === 'cbn' ? { ...r, credentialId: 'cred-1' } : r));
+    const attached = sourceRows().map((r) => (r.sourceCode === 'therecord' ? { ...r, credentialId: 'cred-1' } : r));
     throwsCode(() => validatePilotInventory(manifest, attached), 'PILOT_SOURCE_PROVIDER_CREDENTIAL');
   });
 
@@ -300,7 +299,7 @@ describe('pilot page guard: whole page, no silent filtering', () => {
   test('items inside the window pass', () => {
     assert.deepEqual(
       assertPilotPageItems(manifest, [
-        item('cbn', '2026-01-15T00:00:00.000Z'),
+        item('therecord', '2026-01-15T00:00:00.000Z'),
         item('techcabal', '2026-01-15T10:30:00.000Z'),
       ]),
       { items: 2 },
@@ -309,15 +308,15 @@ describe('pilot page guard: whole page, no silent filtering', () => {
 
   test('one unknown source fails the whole page', () => {
     throwsCode(
-      () => assertPilotPageItems(manifest, [item('cbn', '2026-01-15T10:00:00.000Z'), item('not-a-pilot', '2026-01-15T10:00:00.000Z')]),
+      () => assertPilotPageItems(manifest, [item('therecord', '2026-01-15T10:00:00.000Z'), item('not-a-pilot', '2026-01-15T10:00:00.000Z')]),
       'PILOT_UNKNOWN_SOURCE',
     );
   });
 
   test('non-strict or out-of-window publishedAt fails the whole page', () => {
-    throwsCode(() => assertPilotPageItems(manifest, [item('cbn', '2026-01-15T10:00:00+00:00')]), 'PILOT_PUBLISHED_AT_INVALID');
-    throwsCode(() => assertPilotPageItems(manifest, [item('cbn', '2026-01-14T23:59:59.000Z')]), 'PILOT_PUBLISHED_AT_OUT_OF_WINDOW');
-    throwsCode(() => assertPilotPageItems(manifest, [item('cbn', '2026-01-16T00:00:00.000Z')]), 'PILOT_PUBLISHED_AT_OUT_OF_WINDOW');
+    throwsCode(() => assertPilotPageItems(manifest, [item('therecord', '2026-01-15T10:00:00+00:00')]), 'PILOT_PUBLISHED_AT_INVALID');
+    throwsCode(() => assertPilotPageItems(manifest, [item('therecord', '2026-01-14T23:59:59.000Z')]), 'PILOT_PUBLISHED_AT_OUT_OF_WINDOW');
+    throwsCode(() => assertPilotPageItems(manifest, [item('therecord', '2026-01-16T00:00:00.000Z')]), 'PILOT_PUBLISHED_AT_OUT_OF_WINDOW');
   });
 });
 

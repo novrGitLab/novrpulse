@@ -15,8 +15,8 @@ export const PILOT_SCHEMA_VERSION = 1;
 export const PILOT_TICK_SECONDS = 60;
 export const PILOT_CURSOR_POLL_SECONDS = 60;
 
-/** Exactly five pinned RSS sources participate. Missing one blocks start. */
-export const PILOT_SOURCE_COUNT = 5;
+/** Exactly four pinned RSS sources participate. Missing one blocks start. */
+export const PILOT_SOURCE_COUNT = 4;
 export const PILOT_PAGE_SIZE = 100;
 /** One tick may commit at most two whole pages. */
 export const PILOT_MAX_PAGES = 2;
@@ -385,7 +385,7 @@ function assertEmptyRequestQuery(request, index) {
 }
 
 /**
- * Validate the collector inventory against the frozen manifest: all five exact
+ * Validate the collector inventory against the frozen manifest: all four exact
  * sources, enabled, RSS v1, pinned URL (including query), GET with no extra query
  * composition and no provider credential.
  *

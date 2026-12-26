@@ -15,7 +15,6 @@ const SOURCES = [
   ['cyberscoop', 'https://cyberscoop.com/feed/'],
   ['techcabal', 'https://techcabal.com/feed/'],
   ['bleepingcomputer', 'https://www.bleepingcomputer.com/feed/'],
-  ['google-news-ng-cyber', 'https://news.google.com/rss/search?q=Nigeria+cybersecurity+when:1d&hl=en-NG&gl=NG&ceid=NG:en'],
 ];
 
 function manifest(overrides = {}) {
@@ -155,9 +154,9 @@ test('before start does nothing; at expiry it halts', async () => {
   assert.equal(expired.pullCalls.length, 0);
 });
 
-test('missing fifth source or unproven credential halts as inventory', async () => {
+test('missing fourth source or unproven credential halts as inventory', async () => {
   const t = fakeTimers();
-  const missing = workerFor(config({ inventory: inventory().slice(0, 4) }), t);
+  const missing = workerFor(config({ inventory: inventory().slice(0, 3) }), t);
   await missing.worker.runTick();
   assert.equal(missing.worker.halt?.code, 'HALT_INVENTORY');
   assert.equal(missing.pullCalls.length, 0);
@@ -180,7 +179,7 @@ test('a successful tick calls the bounded commit pull with guards', async () => 
   assert.equal(args.pageSize, 100);
   assert.equal(args.maxPages, 2);
   assert.equal(args.maxStaleRetries, 1);
-  assert.equal(args.providedSources.length, 5, 'the validated inventory is reused, not refetched');
+  assert.equal(args.providedSources.length, 4, 'the validated inventory is reused, not refetched');
   assert.equal(typeof args.signal?.aborted, 'boolean');
   assert.equal(typeof args.assertActive, 'function');
   assert.equal(typeof args.pageGuard, 'function');
