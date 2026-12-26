@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/useAuth';
 import api from '@/lib/api';
 import { Button, EmptyState, Input, PageHeader } from '@/components/ui';
+import WorkflowGuide from '@/components/pulse/WorkflowGuide';
 
 type Row = {
   id: string; title: string; hasDraft?: boolean; articleApprovedAt?: string | null;
@@ -69,9 +70,17 @@ export default function Articles() {
             )}
           </>
         }
-        description="Review new reporting, then prepare and approve cybersecurity articles for the website."
+        description="Screen new stories and prepare cybersecurity articles for the Pulse website."
       />
-      <div className="flex gap-2" role="tablist" aria-label="Article review queue">
+      <WorkflowGuide title="How to use Article review">
+        <ol className="list-decimal space-y-2 pl-5">
+          <li><strong>Screen in Incoming stories.</strong> Open the publisher report and check that cybersecurity is central to the story. Choose the region based on what the report covers, and check Threat intel for actionable reporting such as exploited vulnerabilities, active campaigns or indicators of compromise.</li>
+          <li><strong>Record your decision.</strong> Confirm cybersecurity moves the story to Ready for article. Dismiss removes an unsuitable story from the queue. A story needs a publication date that has already passed and a region before you can confirm it.</li>
+          <li><strong>Edit in Ready for article.</strong> Open a headline and select Prepare draft if needed. Check the draft against the publisher report, verify names and figures, and save your edits. An administrator selects Approve and publish to put the article on the website.</li>
+        </ol>
+        <p>To choose stories for the daily email, go to <Link className="text-highlight underline" href="/pulse">Newsroom</Link>.</p>
+      </WorkflowGuide>
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Article review queue">
         <Button type="button" variant={lane === 'incoming' ? 'primary' : 'secondary'} role="tab" aria-selected={lane === 'incoming'} onClick={() => { setLane('incoming'); setPages(['']); }}>
           Incoming stories
         </Button>
@@ -79,7 +88,11 @@ export default function Articles() {
           Ready for article
         </Button>
       </div>
-      {lane === 'incoming' && <p className="text-sm text-muted-foreground">New stories appear here before AI classification. Check the publisher report before sending a cybersecurity story to Article Review.</p>}
+      <p className="text-sm text-muted-foreground">
+        {lane === 'incoming'
+          ? 'Start here. Read the publisher report, then confirm that it covers cybersecurity or dismiss it.'
+          : 'Open a story to prepare or edit its website draft, or to review the published article.'}
+      </p>
       <form
         className="flex items-end gap-2"
         onSubmit={(e) => {

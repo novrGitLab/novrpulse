@@ -1,4 +1,5 @@
 import { FilterTabs, Pagination } from '../components/ui/DataTable';
+import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -9,6 +10,7 @@ import { Modal } from '../components/ui/Modal';
 import AiDraftNote, { warningMessage } from '../components/pulse/AiDraftNote';
 import { PulsePreviewModal } from '../components/pulse/PulsePanels';
 import PillarIcon from '../components/pulse/PillarIcon';
+import WorkflowGuide from '../components/pulse/WorkflowGuide';
 import { PILLARS } from '../lib/pillars';
 import { sectionNumber, parseSeedBody, scaffoldFor } from '../lib/canvasScaffolds';
 import { NEWS_DERIVED_PILLARS } from '../components/pulse/pulseNewsletter';
@@ -923,6 +925,18 @@ export default function PulseToday() {
             </Button>
           </div>
         </header>
+
+        <div className="mb-6 space-y-3">
+          <p className="text-sm text-muted-foreground">Choose cybersecurity stories and prepare the daily Pulse email.</p>
+          <WorkflowGuide title="How to use Newsroom">
+            <ol className="list-decimal space-y-2 pl-5">
+              <li><strong>Find stories in The news wire.</strong> Search or filter today’s cybersecurity coverage. Refresh reloads what Pulse already has. Administrators can use Pull latest to collect new stories.</li>
+              <li><strong>Build the edition.</strong> Select Use beside a story to choose a newsletter section, or open Build today’s edition to review suggestions section by section. Use Write your own for an original piece.</li>
+              <li><strong>Review and send.</strong> Open a piece under In today’s email to edit it. Select Send to open the delivery preview, review each section, and send yourself a test email before confirming the subscriber send.</li>
+            </ol>
+            <p>To screen new arrivals or publish a story to the website, go to <Link className="text-highlight underline" href="/articles">Article review</Link>.</p>
+          </WorkflowGuide>
+        </div>
 
         {(actionError || eventsError) && (
           <p className="mb-4 rounded-md bg-destructive/10 px-4 py-3 text-sm text-destructive">
