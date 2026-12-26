@@ -1,22 +1,58 @@
 'use client';
 import Link from 'next/link';
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/useAuth';
 import api from '@/lib/api';
 import { Button, EmptyState, Input, PageHeader } from '@/components/ui';
 
-type Row = { id: string; title: string; hasDraft: boolean; articleApprovedAt: string | null };
+type Row = {
+  id: string; title: string; hasDraft?: boolean; articleApprovedAt?: string | null;
+  isCybersecurity?: boolean | null; isThreatIntel?: boolean | null; cyberRegion?: 'NG' | 'AF' | 'GLOBAL' | null;
+  source?: string | null; sourceUrl?: string | null;
+  createdAt?: string; publishedAt?: string | null;
+};
 export default function Articles() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const [lane, setLane] = useState<'incoming' | 'ready'>('incoming');
   const [term, setTerm] = useState('');
   const [search, setSearch] = useState('');
   const [pages, setPages] = useState<string[]>(['']);
+  const [regions, setRegions] = useState<Record<string, 'NG' | 'AF' | 'GLOBAL'>>({});
+  const [threatIntel, setThreatIntel] = useState<Record<string, boolean>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
   const after = pages.at(-1);
   const { data, isPending, isError, isFetching, refetch } = useQuery<{ items: Row[]; next: string | null }>({
-    queryKey: ['article-queue', search, after],
-    queryFn: () => api('/articles', { query: { ...(search && { search }), ...(after && { after }) } }),
+    queryKey: ['article-queue', lane, search, after],
+    queryFn: () => api(lane === 'incoming' ? '/articles/incoming' : '/articles', {
+      query: { ...(search && { search }), ...(after && { after }) },
+    }),
   });
+  const canTriage = user?.role === 'ADMIN' || user?.role === 'SENDER';
+  async function triage(row: Row, decision: 'cyber' | 'dismiss') {
+    setBusyId(row.id);
+    setActionError('');
+    try {
+      await api('/articles/incoming/' + row.id, {
+        method: 'PATCH',
+        body: {
+          decision,
+          ...(decision === 'cyber' && {
+            region: regions[row.id] || row.cyberRegion,
+            isThreatIntel: threatIntel[row.id] ?? row.isThreatIntel ?? false,
+          }),
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ['article-queue'] });
+      await queryClient.invalidateQueries({ queryKey: ['pulse-events'] });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Review could not be saved.');
+    } finally {
+      setBusyId(null);
+    }
+  }
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-8">
       <PageHeader
@@ -26,13 +62,24 @@ export default function Articles() {
             <Button variant="secondary" size="sm" onClick={() => refetch()} disabled={isFetching}>
               {isFetching ? 'Refreshing…' : 'Refresh'}
             </Button>
+            <Link className="btn-secondary" href="/pulse">Newsroom</Link>
+            <Link className="btn-secondary" href="/pulse/build">Build today&apos;s edition</Link>
             {user?.role === 'ADMIN' && (
               <Link className="btn-secondary" href="/articles/rejected">Rejected stories</Link>
             )}
           </>
         }
-        description="Prepare, edit and approve stories for the public edition."
+        description="Review new reporting, then prepare and approve cybersecurity articles for the website."
       />
+      <div className="flex gap-2" role="tablist" aria-label="Article review queue">
+        <Button type="button" variant={lane === 'incoming' ? 'primary' : 'secondary'} role="tab" aria-selected={lane === 'incoming'} onClick={() => { setLane('incoming'); setPages(['']); }}>
+          Incoming stories
+        </Button>
+        <Button type="button" variant={lane === 'ready' ? 'primary' : 'secondary'} role="tab" aria-selected={lane === 'ready'} onClick={() => { setLane('ready'); setPages(['']); }}>
+          Ready for article
+        </Button>
+      </div>
+      {lane === 'incoming' && <p className="text-sm text-muted-foreground">New stories appear here before AI classification. Check the publisher report before sending a cybersecurity story to Article Review.</p>}
       <form
         className="flex items-end gap-2"
         onSubmit={(e) => {
@@ -51,18 +98,41 @@ export default function Articles() {
       </form>
       {isPending && <p role="status">Loading stories…</p>}
       {isError && <Button onClick={() => refetch()}>Retry loading stories</Button>}
+      {actionError && <p role="alert" className="text-destructive">{actionError}</p>}
       {data && !data.items.length && <EmptyState title="No matching stories" />}
       {data && (
         <>
           <ul className="divide-y divide-border">
             {data.items.map((row) => (
               <li key={row.id}>
-                <Link className="review-row" href={'/articles/' + row.id}>
-                  <span>{row.title}</span>
-                  <small>
-                    {row.articleApprovedAt ? 'Published' : row.hasDraft ? 'Draft' : 'Awaiting draft'}
-                  </small>
-                </Link>
+                {lane === 'ready' ? (
+                  <Link className="review-row" href={'/articles/' + row.id}>
+                    <span>{row.title}</span>
+                    <small>{row.articleApprovedAt ? 'Published' : row.hasDraft ? 'Draft' : 'Awaiting draft'}</small>
+                  </Link>
+                ) : (
+                  <div className="space-y-2 py-4">
+                    <p className="font-semibold">{row.title}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {row.source || 'Unknown source'} · {row.publishedAt ? new Date(row.publishedAt).toLocaleString() : 'Date unconfirmed'}
+                      {row.isCybersecurity === null ? ' · Awaiting classification' : row.isCybersecurity ? ' · Cyber candidate' : ' · AI marked non-cyber'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {row.sourceUrl && <a className="text-highlight text-sm underline" href={row.sourceUrl} target="_blank" rel="noreferrer">Read publisher report</a>}
+                      {canTriage && (
+                        <>
+                          <label className="text-sm" htmlFor={'region-' + row.id}>Region</label>
+                          <select id={'region-' + row.id} className="input w-auto" value={regions[row.id] || row.cyberRegion || ''} onChange={(e) => setRegions((current) => ({ ...current, [row.id]: e.target.value as 'NG' | 'AF' | 'GLOBAL' }))}>
+                            <option value="">Choose region</option><option value="NG">Nigeria</option><option value="AF">Africa</option><option value="GLOBAL">Global</option>
+                          </select>
+                          <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={threatIntel[row.id] ?? row.isThreatIntel ?? false} onChange={(e) => setThreatIntel((current) => ({ ...current, [row.id]: e.target.checked }))} />Threat intel</label>
+                          <Button type="button" size="sm" disabled={busyId === row.id || !(regions[row.id] || row.cyberRegion) || !row.publishedAt || new Date(row.publishedAt) > new Date()} title={!row.publishedAt ? 'Confirm the publication date before sending this story to Article Review.' : undefined} onClick={() => triage(row, 'cyber')}>Confirm cybersecurity</Button>
+                          <Button type="button" size="sm" variant="secondary" disabled={busyId === row.id} onClick={() => triage(row, 'dismiss')}>Dismiss</Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>

@@ -162,12 +162,13 @@ function mapPageItems(items, sourcesByCode, { deploymentId, entityCode }) {
   return { mapped, sources: [...sources.values()] };
 }
 
-async function commitPage({ db, adapter, streamKey, expectedCursor, nextCursor, items, sources }) {
+async function commitPage({ db, adapter, streamKey, expectedCursor, nextCursor, items, sources, assertActive }) {
   return db.$transaction(
     async (tx) => {
       // Serialise every participating storage writer BEFORE any hash/URL
       // prefetch, then recheck the checkpoint while holding the lock.
       await adapter.acquireWriterLock(tx);
+      if (typeof assertActive === 'function') await assertActive();
       const current = await readCheckpoint(tx, streamKey);
       if (current !== expectedCursor) {
         throw cursorError('Checkpoint advanced while this page was fetched', 'STALE_CURSOR', { current });
@@ -175,6 +176,7 @@ async function commitPage({ db, adapter, streamKey, expectedCursor, nextCursor, 
 
       await adapter.upsertScopedSourcesWithin(tx, sources);
       const summary = await adapter.storeBatchWithin(tx, items);
+      if (typeof assertActive === 'function') await assertActive();
       await tx.npCollectionCursor.upsert({
         where: { streamKey },
         update: { cursor: nextCursor },
@@ -203,6 +205,9 @@ async function commitPage({ db, adapter, streamKey, expectedCursor, nextCursor, 
  * @param {Function} [opts.adapterFactory] receives the same db and must return
  *   the transaction-bound adapter interface (tests only; production default)
  * @param {object}  [opts.logger]
+ * @param {AbortSignal} [opts.signal] caller-owned tick abort signal
+ * @param {Function} [opts.assertActive] called before each page fetch
+ * @param {Function} [opts.pageGuard] called with every raw page before storage
  * @returns {Promise<object>} safe operational summary (counts/cursor/status)
  */
 export async function pullCursorItems({
@@ -217,6 +222,10 @@ export async function pullCursorItems({
   db = prisma,
   adapterFactory = createNovrPulseAdapter,
   logger: log = logger,
+  signal,
+  assertActive,
+  pageGuard,
+  providedSources,
 } = {}) {
   if (enabled !== true) throw cursorError('Durable collection cursor consumer is disabled', 'CURSOR_DISABLED');
 
@@ -234,7 +243,10 @@ export async function pullCursorItems({
   // COMPLETE owned inventory: every page from listSources, including disabled
   // sources so historical items remain resolvable. No static registry fallback
   // and no caller-supplied source filter.
-  const sourcesByCode = resolveSources(await api.listSources());
+  if (typeof assertActive === 'function') await assertActive();
+  const sourcesByCode = resolveSources(
+    providedSources !== undefined ? providedSources : await api.listSources({ signal }),
+  );
 
   let cursor = await readCheckpoint(db, streamKey);
   let pages = 0;
@@ -247,7 +259,9 @@ export async function pullCursorItems({
 
   while (pages < pagesLimit) {
     // Network I/O is always outside the transaction.
-    const page = validateItemsPage(await api.getItems(cursor, size), { after: cursor, limit: size });
+    if (typeof assertActive === 'function') await assertActive();
+    const page = validateItemsPage(await api.getItems(cursor, size, { signal }), { after: cursor, limit: size });
+    if (typeof pageGuard === 'function') await pageGuard(page.items);
     const { mapped, sources } = mapPageItems(page.items, sourcesByCode, identity);
 
     if (commit) {
@@ -261,6 +275,7 @@ export async function pullCursorItems({
           nextCursor: page.nextCursor,
           items: mapped,
           sources,
+          assertActive,
         });
       } catch (error) {
         if (error.code !== 'STALE_CURSOR') throw error;

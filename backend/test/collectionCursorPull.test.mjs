@@ -731,3 +731,70 @@ describe('adapter evidence payloads and hash provenance', () => {
     assert.equal(calls.eventCreate.length, 0);
   });
 });
+
+describe('durable cursor consumer: policy hooks and reusable inventory', () => {
+  test('a pageGuard failure stores nothing and advances no checkpoint', async () => {
+    const { state, db, adapter } = makeHarness({ cursor: '10' });
+    const client = makeClient({
+      pages: new Map([['10', page([durableItem({ seq: '11' })], '11', true)]]),
+    });
+
+    await assert.rejects(
+      () => pullCursorItems({
+        ...baseOptions(),
+        client,
+        db,
+        adapterFactory: () => adapter,
+        pageGuard: () => {
+          throw Object.assign(new Error('unknown source'), { code: 'PILOT_UNKNOWN_SOURCE' });
+        },
+      }),
+      { code: 'PILOT_UNKNOWN_SOURCE' },
+    );
+    assert.equal(state.cursor, '10');
+    assert.equal(state.txCount, 0);
+    assert.deepEqual(state.storedItems, []);
+  });
+
+  test('an assertActive failure inside the transaction rolls the page back', async () => {
+    const { state, db, adapter } = makeHarness({ cursor: '10' });
+    const client = makeClient({
+      pages: new Map([['10', page([durableItem({ seq: '11' })], '11', true)]]),
+    });
+    let calls = 0;
+
+    await assert.rejects(
+      () => pullCursorItems({
+        ...baseOptions(),
+        client,
+        db,
+        adapterFactory: () => adapter,
+        assertActive: async () => {
+          calls += 1;
+          if (calls >= 3) throw Object.assign(new Error('expired'), { code: 'PILOT_EXPIRED' });
+        },
+      }),
+      { code: 'PILOT_EXPIRED' },
+    );
+    assert.equal(state.cursor, '10');
+    assert.deepEqual(state.storedItems, []);
+  });
+
+  test('providedSources is reused instead of fetching the inventory again', async () => {
+    const { db, adapter } = makeHarness({ cursor: '10' });
+    const client = makeClient({
+      pages: new Map([['10', page([durableItem({ seq: '11' })], '11', true)]]),
+    });
+
+    const summary = await pullCursorItems({
+      ...baseOptions(),
+      client,
+      db,
+      adapterFactory: () => adapter,
+      providedSources: [ENABLED_SOURCE],
+    });
+
+    assert.equal(summary.mode, 'commit');
+    assert.equal(client.calls.some((call) => call === 'listSources'), false);
+  });
+});

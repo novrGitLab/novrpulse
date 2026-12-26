@@ -451,3 +451,136 @@ describe('collection client: durable /v1/items', () => {
     assert.deepEqual(ok.items.map((i) => i.seq), ['2', '3']);
   });
 });
+
+// ── 6. Bounded worker transport: retries, Retry-After, abort, deadline ────────
+
+/** Build a fake fetch Response with optional headers (lower-case keys). */
+function fakeResponse(status, body, headers = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => headers[String(name).toLowerCase()] ?? null },
+    async text() {
+      return body === undefined ? '' : JSON.stringify(body);
+    },
+  };
+}
+
+function workerConfig(over = {}) {
+  process.env.NP_COLLECTION_TEST_SECRET = SECRET;
+  return { ...makeConfig(), ...over };
+}
+
+describe('collection client: bounded worker transport', () => {
+  test('maxRetries:0 performs exactly one GET fetch and surfaces the error', async () => {
+    let count = 0;
+    const client = createCollectionClient(workerConfig(), {
+      maxRetries: 0,
+      now: () => NOW,
+      fetchImpl: async () => {
+        count += 1;
+        return fakeResponse(500, { error: { code: 'DOWN', message: 'boom' } });
+      },
+    });
+    await assert.rejects(() => client.getItems('0', 1), (err) => err.status === 500 && !err.retryAfterMs);
+    assert.equal(count, 1);
+  });
+
+  test('worker (retry:false) preserves a long Retry-After instead of retrying early', async () => {
+    let count = 0;
+    const client = createCollectionClient(workerConfig(), {
+      retry: false,
+      now: () => NOW,
+      fetchImpl: async () => {
+        count += 1;
+        return fakeResponse(429, { error: { code: 'RATE_LIMITED', message: 'slow down' } }, { 'retry-after': '300' });
+      },
+    });
+    await assert.rejects(
+      () => client.getItems('0', 1),
+      (err) => err.status === 429 && err.retryAfterMs === 300_000,
+    );
+    assert.equal(count, 1, 'a deferred long Retry-After must not fetch again');
+  });
+
+  test('legacy default still caps Retry-After at 30s', async () => {
+    let count = 0;
+    const client = createCollectionClient(workerConfig(), {
+      maxRetries: 0,
+      now: () => NOW,
+      fetchImpl: async () => {
+        count += 1;
+        return fakeResponse(429, { error: { code: 'RATE_LIMITED', message: 'slow down' } }, { 'retry-after': '300' });
+      },
+    });
+    await assert.rejects(() => client.getItems('0', 1), (err) => err.retryAfterMs === 30_000);
+    assert.equal(count, 1);
+  });
+
+  test('a worker budget defers a retry that cannot fit (no early retry)', async () => {
+    let count = 0;
+    const client = createCollectionClient(workerConfig(), {
+      budgetMs: 50,
+      now: () => NOW,
+      fetchImpl: async () => {
+        count += 1;
+        return fakeResponse(503, { error: { code: 'UNAVAILABLE', message: 'down' } }, { 'retry-after': '5' });
+      },
+    });
+    await assert.rejects(() => client.getItems('0', 1), (err) => err.status === 503);
+    assert.equal(count, 1, 'the retry exceeds the remaining budget and must be deferred');
+  });
+
+  test('an already-aborted signal fails before fetch is called', async () => {
+    let count = 0;
+    const controller = new AbortController();
+    controller.abort();
+    const client = createCollectionClient(workerConfig(), {
+      now: () => NOW,
+      fetchImpl: async () => {
+        count += 1;
+        return fakeResponse(200, { items: [], nextCursor: '0', complete: true });
+      },
+    });
+    await assert.rejects(
+      () => client.getItems('0', 1, { signal: controller.signal }),
+      (err) => err.aborted === true,
+    );
+    assert.equal(count, 0, 'a pre-aborted request must not reach the network layer');
+  });
+
+  test('aborting during retry backoff stops before a second fetch', async () => {
+    let count = 0;
+    const controller = new AbortController();
+    const client = createCollectionClient(workerConfig(), {
+      now: () => NOW,
+      fetchImpl: async () => {
+        count += 1;
+        // Abort on the next macrotask, i.e. while the retry sleep is pending.
+        setTimeout(() => controller.abort(), 0);
+        return fakeResponse(500, { error: { code: 'DOWN', message: 'boom' } }, { 'retry-after': '2' });
+      },
+    });
+    await assert.rejects(
+      () => client.getItems('0', 1, { signal: controller.signal }),
+      (err) => err.aborted === true,
+    );
+    assert.equal(count, 1, 'cancellation must interrupt the backoff, not fetch again');
+  });
+
+  test('a worker deadline aborts an in-flight request and reports a timeout', async () => {
+    let count = 0;
+    const fetchImpl = (_url, opts) =>
+      new Promise((_resolve, reject) => {
+        count += 1;
+        opts.signal.addEventListener('abort', () => {
+          const error = new Error('aborted');
+          error.name = 'AbortError';
+          reject(error);
+        });
+      });
+    const client = createCollectionClient(workerConfig(), { budgetMs: 30, fetchImpl, now: () => NOW });
+    await assert.rejects(() => client.getItems('0', 1), (err) => /timed out/.test(err.message));
+    assert.equal(count, 1);
+  });
+});
