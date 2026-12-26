@@ -100,6 +100,14 @@ describe('llm: reasoningContentAsText capability', () => {
 });
 
 describe('llm: single-model-string fallback', () => {
+  test('a single metered attempt disables SDK retries as well', async () => {
+    const llm = createLlm(baseConfig({ sdkMaxRetries: 0 }));
+    behaviours = [{ ok: false, status: 429 }];
+    await assert.rejects(() => completeOnce(llm));
+    assert.equal(constructions[0].maxRetries, 0);
+    assert.equal(requests.length, 1);
+  });
+
   test('retries a malformed model response and accepts a later valid response', async () => {
     const llm = createLlm(baseConfig({ maxAttempts: 2 }));
     behaviours = [

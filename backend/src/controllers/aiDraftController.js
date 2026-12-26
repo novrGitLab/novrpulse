@@ -20,6 +20,7 @@ const rewriteSchema = Joi.object({
   // item in place) instead of returning the existing one. Default false =
   // today's idempotent behaviour.
   regenerate: Joi.boolean().default(false),
+  edition: Joi.boolean().optional(),
 });
 
 const recommendSchema = Joi.object({
@@ -64,13 +65,14 @@ async function validate(schema, value, options = { stripUnknown: true }) {
 export async function aiDraft(req, res) {
   requireEditor(req);
 
-  const { eventId, functionId, regenerate } = await validate(rewriteSchema, req.body ?? {});
+  const { eventId, functionId, regenerate, edition } = await validate(rewriteSchema, req.body ?? {});
 
   const { item, judgementId, existed, regenerated, warnings } = await rewriteEventToDraft({
     eventId,
     functionId,
     editorId: req.user.id,
     regenerate,
+    edition,
   });
 
   return res.status(existed ? 200 : 201).json({ item, judgementId, existed, regenerated, warnings });

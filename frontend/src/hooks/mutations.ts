@@ -356,11 +356,11 @@ export function useCreateItemFromEvent() {
  * action in the edition wizard's Drafts step. Default false keeps the
  * idempotent "return the existing draft" behaviour.
  */
-export function useAiDraft() {
+export function useAiDraft(edition = false) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ eventId, functionId, regenerate = false }: { eventId:string; functionId:number; regenerate?:boolean }) =>
-      api('/publish/ai-draft', { method: 'POST', body: { eventId, functionId, regenerate } }),
+      api('/publish/ai-draft', { method: 'POST', body: { eventId, functionId, regenerate, ...(edition && { edition }) } }),
     onSuccess: () => invalidatePulse(qc),
   });
 }

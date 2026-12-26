@@ -123,6 +123,7 @@ export function isLoopbackUrl(url) {
  * @param {boolean} [config.jsonMode=true] when false, do not send `response_format`
  * @param {boolean} [config.reasoningContentAsText=false] read `reasoning_content` ONLY when content is empty
  * @param {number} [config.maxAttempts=3]
+ * @param {number} [config.sdkMaxRetries] override the OpenAI client's transport retries
  * @param {number} [config.timeoutMs=60000]
  * @param {number} [config.maxTokens=1024]
  * @param {number} [config.temperature=0.2]
@@ -277,7 +278,7 @@ export function createLlm(config) {
     let client = clients.get(key);
     if (!client) {
       await assertSafeBaseUrl(baseUrl);
-      client = new OpenAI({ apiKey, baseURL: baseUrl, timeout: config.timeoutMs });
+      client = new OpenAI({ apiKey, baseURL: baseUrl, timeout: config.timeoutMs, maxRetries: config.sdkMaxRetries });
       clients.set(key, client);
     }
     return client;

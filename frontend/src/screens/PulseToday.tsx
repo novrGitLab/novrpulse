@@ -1044,6 +1044,7 @@ export default function PulseToday() {
                         <span className="font-semibold text-muted-foreground">{event.sourceName || '1 source'}</span>
                         <span aria-hidden="true">·</span>
                         <span>{relativeTime(event.publishedAt)}</span>
+                        {event.isBreaking && <span className="font-semibold text-highlight">Breaking</span>}
                       </div>
                     </div>
 
