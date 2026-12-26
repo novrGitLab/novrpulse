@@ -221,6 +221,78 @@ export async function articleQueue(after, search) {
   return { items: rows.slice(0, 20).map(({ articleDraft, ...row }) => ({ ...row, hasDraft: Boolean(articleDraft) })), next: rows.length > 20 ? rows[19].id : null };
 }
 
+const intakeCandidate = () => ({
+  reviewStatus: 'new',
+  articleApprovedAt: null,
+  restoredAt: null,
+  sources: {
+    some: {},
+    none: { rawDocument: { source: { licenceStatus: { equals: 'denied', mode: 'insensitive' } } } },
+  },
+});
+
+/** New arrivals are visible to staff before AI classification or article approval. */
+export async function articleIntakeQueue(after, search) {
+  const rows = await prisma.npEvent.findMany({
+    where: {
+      ...intakeCandidate(),
+      ...(search && { title: { contains: search, mode: 'insensitive' } }),
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 21,
+    ...(after && { cursor: { id: after }, skip: 1 }),
+    select: {
+      id: true, title: true, publishedAt: true, createdAt: true,
+      isCybersecurity: true, isThreatIntel: true, cyberRegion: true, screeningDecision: true,
+      sources: {
+        orderBy: { extractedAt: 'asc' }, take: 1,
+        select: { rawDocument: { select: {
+          url: true, publisherName: true, source: { select: { name: true } },
+        } } },
+      },
+    },
+  });
+  return {
+    items: rows.slice(0, 20).map(({ sources: provenance, ...row }) => ({
+      ...row,
+      source: provenance[0]?.rawDocument?.publisherName || provenance[0]?.rawDocument?.source?.name || null,
+      sourceUrl: safeUrl(provenance[0]?.rawDocument?.url),
+    })),
+    next: rows.length > 20 ? rows[19].id : null,
+  };
+}
+
+/** A staff verdict completes all classification flags, so later AI passes skip it. */
+export async function triageArticle(id, { decision, region, isThreatIntel = false }) {
+  if (decision !== 'cyber' && decision !== 'dismiss') throw BadRequest('Choose a review decision.');
+  if (decision === 'cyber' && !['NG', 'AF', 'GLOBAL'].includes(region)) {
+    throw BadRequest('Choose Nigeria, Africa or Global for a cybersecurity story.');
+  }
+  const cyber = decision === 'cyber';
+  if (cyber) {
+    const candidate = await prisma.npEvent.findFirst({
+      where: { ...intakeCandidate(), id },
+      select: { title: true, body: true, eventType: true, summary: true, whatItMeans: true },
+    });
+    if (!candidate || isArrestItem(candidate)) throw Conflict('This story cannot enter Article Review. Refresh the intake queue.');
+  }
+  const result = await prisma.npEvent.updateMany({
+    where: { ...intakeCandidate(), id, ...(cyber && { publishedAt: { lte: new Date() } }) },
+    data: {
+      reviewStatus: cyber ? 'accepted' : 'dismissed',
+      isCybersecurity: cyber,
+      isThreatIntel: cyber && isThreatIntel,
+      cyberRegion: cyber ? region : null,
+      screeningDecision: cyber ? 'STAFF_CYBER' : 'STAFF_DISMISSED',
+      screeningReason: 'Staff review',
+      screeningConfidence: null,
+      ...(!cyber && { articleVersion: { increment: 1 } }),
+    },
+  });
+  if (!result.count) throw Conflict('This story changed or is no longer available. Refresh the intake queue.');
+  return { id, decision };
+}
+
 export async function reviewRecord(id) {
   const row = await prisma.npEvent.findFirst({ where: { ...eligibility(), id }, select: staffRecord });
   if (!row || isArrestItem(row)) throw NotFound('Story unavailable.');

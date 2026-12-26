@@ -5,6 +5,8 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { BadRequest, Forbidden } from '../utils/AppError.js';
 import {
   articleQueue,
+  articleIntakeQueue,
+  triageArticle,
   reviewRecord,
   generateArticle,
   saveArticle,
@@ -37,6 +39,20 @@ router.param('id', (req, res, next, id) =>
   next(uuid.validate(id).error ? BadRequest('Invalid story ID.') : undefined),
 );
 router.get('/', readQueue(articleQueue));
+router.get('/incoming', readQueue(articleIntakeQueue));
+router.patch(
+  '/incoming/:id',
+  asyncHandler(async (req, res) => {
+    if (!['ADMIN', 'SENDER'].includes(req.user.role)) throw Forbidden('Editorial access required.');
+    const { value, error } = Joi.object({
+      decision: Joi.string().valid('cyber', 'dismiss').required(),
+      region: Joi.string().valid('NG', 'AF', 'GLOBAL').when('decision', { is: 'cyber', then: Joi.required(), otherwise: Joi.forbidden() }),
+      isThreatIntel: Joi.boolean().default(false),
+    }).validate(req.body);
+    if (error) throw BadRequest('Invalid review decision.');
+    res.json(await triageArticle(req.params.id, value));
+  }),
+);
 router.get('/rejected', admin, readQueue(rejectedStories));
 router.post(
   '/:id/restore', admin,
