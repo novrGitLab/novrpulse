@@ -136,6 +136,9 @@ model NpEvent {
   screeningDecision   String?
   screeningReason     String?
   screeningConfidence Float?
+  breakingConfirmedAt    DateTime? @db.Timestamptz(3)
+  breakingAiAttemptedAt  DateTime? @db.Timestamptz(3)
+  breakingAiSuggestion   String?
   restoredAt          DateTime?
   restoredBy          String?
   isCybersecurity   Boolean?
@@ -165,6 +168,13 @@ model NpEvent {
   @@index([publishedAt(sort: Desc)])
   @@index([clusterId])
   @@map("np_event")
+}
+
+model NpBreakingAiBudget {
+  day   DateTime @id @db.Date
+  calls Int
+
+  @@map("np_breaking_ai_budget")
 }
 
 // Provenance. Every claim in an event must trace to a raw document. The

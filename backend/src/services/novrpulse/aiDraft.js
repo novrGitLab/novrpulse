@@ -101,6 +101,7 @@ const RECOMMEND_LLM_RETRY_CANDIDATES = 10;
 // ─────────────────────────────────────────────────────────────────────────────
 
 let _llm = null;
+let editionLlm;
 function getLlm() {
   if (!_llm) {
     const c = config.novrpulse.llm;
@@ -128,6 +129,27 @@ function getLlm() {
   return _llm;
 }
 
+export function getEditionLlm() {
+  const c = config.novrpulse.llm;
+  if (!c.editionNimApiKey) return getLlm();
+  const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+  editionLlm ??= createLlm({
+    apiKey: c.editionNimApiKey,
+    baseUrl: c.editionNimBaseUrl,
+    provider: 'nvidia-nim',
+    bulkModel: model,
+    frontierModel: model,
+    jsonMode: true,
+    disableThinking: true,
+    maxAttempts: c.maxAttempts,
+    timeoutMs: c.timeoutMs,
+    maxTokens: c.maxTokens,
+    temperature: c.temperature,
+    logger,
+  });
+  return editionLlm;
+}
+
 /** Is a real LLM provider configured? Mirrors the understanding/dedup layers. */
 export function isConfigured() {
   return Boolean(config.novrpulse.llm.apiKey);
@@ -143,8 +165,8 @@ function modelName(llm, tier) {
 }
 
 /** 503 when no provider is configured. */
-function assertConfigured() {
-  if (!isConfigured()) {
+function assertConfigured(edition = false) {
+  if (!isConfigured() && !(edition && config.novrpulse.llm.editionNimApiKey)) {
     throw new AppError(503, 'No AI provider is configured', undefined, 'AI_NOT_CONFIGURED');
   }
 }
@@ -425,7 +447,7 @@ function updateDraftBody(id, body) {
  * @throws {BadRequest}          field-form pillar (AI_DRAFT_NOT_AVAILABLE)
  * @throws {AppError}            503 AI_NOT_CONFIGURED
  */
-export async function rewriteEventToDraft({ eventId, functionId, editorId, regenerate = false, llm } = {}) {
+export async function rewriteEventToDraft({ eventId, functionId, editorId, regenerate = false, edition = false, llm } = {}) {
   if (!isRewritePillar(functionId)) {
     throw new AppError(
       400,
@@ -472,7 +494,7 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
     return { item: serializeItem(existing), judgementId: null, existed: true, regenerated: false, overlap: null, warnings: [] };
   }
 
-  assertConfigured();
+  assertConfigured(edition);
 
   const primary = row.sources?.[0]?.rawDocument;
   const rawBody = typeof primary?.body === 'string' ? primary.body.trim() : '';
@@ -484,7 +506,7 @@ export async function rewriteEventToDraft({ eventId, functionId, editorId, regen
   const sourceBody = rawBody || [row.title, row.summary, row.whatItMeans].filter(Boolean).join('\n\n');
   const sourceName = primary?.publisherName || primary?.source?.name || null;
 
-  const client = llm || getLlm();
+  const client = llm || (edition ? getEditionLlm() : getLlm());
   const model = modelName(client, 'frontier');
 
   const result = await client.complete({
@@ -847,14 +869,14 @@ async function queryCandidates({ now, restrictToEventIds }) {
  * @throws {AppError} 503 AI_NOT_CONFIGURED
  */
 export async function recommendEvents({ functionIds = NEWS_DERIVED_PILLARS, limit = 4, restrictToEventIds, llm } = {}) {
-  assertConfigured();
+  assertConfigured(true);
 
   const { candidates, source } = await recommendCandidates({ restrictToEventIds });
   if (candidates.length === 0) {
     return { recommendations: functionIds.map((functionId) => ({ functionId, judgements: [] })), source };
   }
 
-  const client = llm || getLlm();
+  const client = llm || getEditionLlm();
   const model = modelName(client, 'bulk');
 
   // Only the most recent N candidates go to the model (newest-first order from

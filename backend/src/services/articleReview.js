@@ -4,7 +4,9 @@ import { Prisma } from '../generated/prisma/client.js';
 import { fetchText } from '@novr/ingest/fetch';
 import { extractArticle } from '@novr/ingest/article';
 import { prisma } from '../utils/prisma.js';
-import { BadRequest, Conflict, NotFound } from '../utils/AppError.js';
+import { BadRequest, Conflict, NotFound, TooManyRequests } from '../utils/AppError.js';
+import { config } from '../config/env.js';
+import { breakingQueueWhere, breakingRuleReason, breakingSuggestionStatus, getBreakingClassifier, suggestBreakingAssessment } from './breakingReview.js';
 import { eligibility, safeUrl } from './publicNews.js';
 import { getLlm } from './novrpulse/understand/orchestrator.js';
 import { isArrestItem } from './novrpulse/project/templates/f7.js';
@@ -183,6 +185,7 @@ const staffFields = {
   cyberRegion: true,
   articleRegion: true,
   articleApprovedAt: true,
+  breakingConfirmedAt: true,
 };
 const sources = {
   orderBy: { extractedAt: 'asc' },
@@ -232,11 +235,13 @@ const intakeCandidate = () => ({
 });
 
 /** New arrivals are visible to staff before AI classification or article approval. */
-export async function articleIntakeQueue(after, search) {
+export async function articleIntakeQueue(after, search, fastLane) {
+  const now = new Date();
   const rows = await prisma.npEvent.findMany({
     where: {
       ...intakeCandidate(),
       ...(search && { title: { contains: search, mode: 'insensitive' } }),
+      ...(fastLane && breakingQueueWhere(fastLane, now)),
     },
     orderBy: [{ publishedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
     take: 21,
@@ -244,6 +249,7 @@ export async function articleIntakeQueue(after, search) {
     select: {
       id: true, title: true, publishedAt: true, createdAt: true,
       isCybersecurity: true, isThreatIntel: true, cyberRegion: true, screeningDecision: true,
+      ...(fastLane && { breakingAiAttemptedAt: true, breakingAiSuggestion: true }),
       sources: {
         orderBy: { extractedAt: 'asc' }, take: 1,
         select: { rawDocument: { select: {
@@ -253,31 +259,43 @@ export async function articleIntakeQueue(after, search) {
     },
   });
   return {
-    items: rows.slice(0, 20).map(({ sources: provenance, ...row }) => ({
+    items: rows.slice(0, 20).map(({ sources: provenance, breakingAiAttemptedAt, breakingAiSuggestion, ...row }) => ({
       ...row,
       source: provenance[0]?.rawDocument?.publisherName || provenance[0]?.rawDocument?.source?.name || null,
       sourceUrl: safeUrl(provenance[0]?.rawDocument?.url),
+      ...(fastLane && {
+        breakingReason: breakingRuleReason(row.title),
+        breakingSuggestion: breakingSuggestionStatus({ breakingAiAttemptedAt, breakingAiSuggestion }, now),
+      }),
     })),
     next: rows.length > 20 ? rows[19].id : null,
   };
 }
 
 /** A staff verdict completes all classification flags, so later AI passes skip it. */
-export async function triageArticle(id, { decision, region, isThreatIntel = false }) {
+export async function triageArticle(id, { decision, region, isThreatIntel = false, isBreaking = false }) {
   if (decision !== 'cyber' && decision !== 'dismiss') throw BadRequest('Choose a review decision.');
   if (decision === 'cyber' && !['NG', 'AF', 'GLOBAL'].includes(region)) {
     throw BadRequest('Choose Nigeria, Africa or Global for a cybersecurity story.');
   }
   const cyber = decision === 'cyber';
+  if (!cyber && isBreaking) throw BadRequest('Confirm cybersecurity to confirm a breaking story.');
+  const now = new Date();
+  let functions;
   if (cyber) {
     const candidate = await prisma.npEvent.findFirst({
       where: { ...intakeCandidate(), id },
-      select: { title: true, body: true, eventType: true, summary: true, whatItMeans: true },
+      select: { title: true, body: true, eventType: true, summary: true, whatItMeans: true, functions: true },
     });
     if (!candidate || isArrestItem(candidate)) throw Conflict('This story cannot enter Article Review. Refresh the intake queue.');
+    functions = candidate.functions;
   }
   const result = await prisma.npEvent.updateMany({
-    where: { ...intakeCandidate(), id, ...(cyber && { publishedAt: { lte: new Date() } }) },
+    where: {
+      ...intakeCandidate(), id,
+      ...(cyber && { publishedAt: { lte: now } }),
+      ...(isBreaking && { functions: { equals: functions } }),
+    },
     data: {
       reviewStatus: cyber ? 'accepted' : 'dismissed',
       isCybersecurity: cyber,
@@ -286,11 +304,61 @@ export async function triageArticle(id, { decision, region, isThreatIntel = fals
       screeningDecision: cyber ? 'STAFF_CYBER' : 'STAFF_DISMISSED',
       screeningReason: 'Staff review',
       screeningConfidence: null,
+      ...(isBreaking && { breakingConfirmedAt: now, functions: [...new Set([...functions, 7])] }),
       ...(!cyber && { articleVersion: { increment: 1 } }),
     },
   });
   if (!result.count) throw Conflict('This story changed or is no longer available. Refresh the intake queue.');
   return { id, decision };
+}
+
+/** Reserve the request before calling the provider, including across API replicas. */
+export async function requestBreakingSuggestion(id, {
+  db = prisma, dailyLimit = config.novrpulse.breakingAiDailyLimit, classifier,
+} = {}) {
+  const now = new Date();
+  const where = { ...intakeCandidate(), ...breakingQueueWhere('unclear', now), id };
+  const story = await db.npEvent.findFirst({
+    where,
+    select: {
+      title: true, summary: true, eventType: true, body: true, whatItMeans: true,
+      breakingAiAttemptedAt: true, breakingAiSuggestion: true,
+      sources: { orderBy: { extractedAt: 'asc' }, take: 1, select: { rawDocument: { select: { sourceSummary: true } } } },
+    },
+  });
+  if (!story || isArrestItem(story)) throw Conflict('AI suggestions are available for unclear recent cybersecurity stories.');
+  const existing = breakingSuggestionStatus(story, now);
+  if (existing) return { suggestion: existing };
+  if (dailyLimit === 0) throw TooManyRequests('AI suggestions are disabled. You can still review the story.');
+  const model = classifier ?? getBreakingClassifier();
+  const reserved = await db.$transaction(async (tx) => {
+    const claim = await tx.npEvent.updateMany({
+      where: { ...where, breakingAiAttemptedAt: null },
+      data: { breakingAiAttemptedAt: now },
+    });
+    if (!claim.count) return false;
+    const count = await tx.$executeRaw`
+      INSERT INTO "np_breaking_ai_budget" ("day", "calls")
+      VALUES ((CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Lagos')::date, 1)
+      ON CONFLICT ("day") DO UPDATE SET "calls" = "np_breaking_ai_budget"."calls" + 1
+      WHERE "np_breaking_ai_budget"."calls" < ${dailyLimit}
+    `;
+    if (!count) throw TooManyRequests('Today’s AI suggestion limit has been reached. You can still review the story.');
+    return true;
+  });
+  if (!reserved) throw Conflict('This story changed or already has an AI request. Refresh the intake queue.');
+
+  let suggestion = 'unavailable';
+  try {
+    suggestion = await suggestBreakingAssessment(story, model);
+  } catch {
+    // A failed provider attempt still uses one slot. Editorial review stays available.
+  }
+  await db.npEvent.updateMany({
+    where: { ...intakeCandidate(), id, breakingAiAttemptedAt: now },
+    data: { breakingAiSuggestion: suggestion },
+  });
+  return { suggestion };
 }
 
 export async function reviewRecord(id) {

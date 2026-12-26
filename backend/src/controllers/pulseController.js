@@ -191,6 +191,7 @@ const CARD_SELECT = {
   canonicalUrl: true,
   language: true,
   functions: true,
+  breakingConfirmedAt: true,
   eventType: true,
   reviewStatus: true,
 };
@@ -350,6 +351,7 @@ function serializeCard(event) {
     canonicalUrl: event.canonicalUrl ?? null,
     language: event.language ?? 'en',
     functions: event.functions,
+    ...(event.breakingConfirmedAt && { isBreaking: true }),
     eventType: event.eventType ?? null,
     reviewStatus: event.reviewStatus ?? 'new',
   };

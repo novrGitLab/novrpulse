@@ -441,7 +441,7 @@ function SectionBlock({ functionId, suggestions, loading, aiError, pickedIds, se
  * cards never mixes text.
  */
 function DraftCard({ eventId, functionId, sourceName, onDraftReady, initial, otherSections }) {
-  const ai = useAiDraft();
+  const ai = useAiDraft(true);
   const { data: eventDetail, isLoading: sourceLoading } = usePulseEvent(eventId);
 
   // The parsed slot blocks for the body, or null when the body is free text

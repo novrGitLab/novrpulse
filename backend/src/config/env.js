@@ -111,6 +111,11 @@ function asExpiry(key, fallback) {
 // legacy NVIDIA default that historically paired with it.
 const llmProvider = process.env.NP_LLM_PROVIDER || 'groq';
 const useCloudflareTransport = !['groq', 'cerebras', 'openai-compatible'].includes(llmProvider);
+const nvidiaNimBaseUrl = 'https://integrate.api.nvidia.com/v1';
+
+function nimKeyFor(baseUrl, key) {
+  return baseUrl?.trim().replace(/\/+$/, '') === nvidiaNimBaseUrl ? key : undefined;
+}
 
 /**
  * Build the per-tier provider routing map (see `config.novrpulse.llm.tiers`).
@@ -222,6 +227,7 @@ export const config = {
     // configured, and a production publish then fails closed with
     // NO_SEGMENT_CONFIGURED (owner requirement 2026-11-25).
     pulseSegment: process.env.NP_PULSE_SEGMENT || '',
+    breakingAiDailyLimit: Math.max(0, Math.min(100, asInt('NP_BREAKING_AI_DAILY_LIMIT', 20))),
 
     // Dedup auto-merge: when on (default), a `same_story` verdict at or above
     // `NP_DEDUP_AUTO_MERGE_CONFIDENCE` is ACCEPTED and grouped immediately —
@@ -265,6 +271,10 @@ export const config = {
       bulkModel: process.env.NP_BULK_MODEL || 'openai/gpt-oss-20b',
       // Classification has its own fast model; edition suggestions still use bulk.
       classifyModel: process.env.NP_CLASSIFY_MODEL || 'openai/gpt-oss-20b',
+      editionNimBaseUrl: nvidiaNimBaseUrl,
+      editionNimApiKey: process.env.NP_EDITION_NIM_API_KEY || process.env.NVIDIA_API_KEY ||
+        nimKeyFor(process.env.NP_LLM_BASE_URL || process.env.NIM_BASE_URL, process.env.NP_LLM_API_KEY) ||
+        nimKeyFor(process.env.NP_LLM_FALLBACK_BASE_URL, process.env.NP_LLM_FALLBACK_API_KEY) || '',
       // Frontier tier: summaries, rewrites and F8 CyberIntel analysis. The same
       // Groq model produces complete multi-paragraph rewrites with JSON mode.
       frontierModel: process.env.NP_FRONTIER_MODEL || 'openai/gpt-oss-20b',

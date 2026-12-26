@@ -9,7 +9,12 @@ import dotenv from 'dotenv';
 const DEFAULT_MODEL = 'openai/gpt-oss-20b';
 const DEFAULT_CLASSIFY_MODEL = 'openai/gpt-oss-20b';
 
-const MANAGED = ['NODE_ENV', 'DATABASE_URL', 'JWT_SECRET', 'LOG_LEVEL', 'NP_BULK_MODEL', 'NP_FRONTIER_MODEL', 'NP_CLASSIFY_MODEL'];
+const MANAGED = [
+  'NODE_ENV', 'DATABASE_URL', 'JWT_SECRET', 'LOG_LEVEL', 'NP_BULK_MODEL', 'NP_FRONTIER_MODEL',
+  'NP_CLASSIFY_MODEL', 'NP_EDITION_NIM_API_KEY', 'NVIDIA_API_KEY',
+  'NP_LLM_BASE_URL', 'NP_LLM_API_KEY', 'NIM_BASE_URL',
+  'NP_LLM_FALLBACK_BASE_URL', 'NP_LLM_FALLBACK_API_KEY',
+];
 const saved = new Map(MANAGED.map((k) => [k, process.env[k]]));
 after(() => {
   for (const [key, value] of saved) {
@@ -70,5 +75,30 @@ describe('NovrPulse LLM config defaults', () => {
     assert.equal(config.novrpulse.llm.classifyModel, 'synthetic-classifier');
     assert.equal(config.novrpulse.llm.bulkModel, DEFAULT_MODEL);
     assert.equal(config.novrpulse.llm.frontierModel, DEFAULT_MODEL);
+  });
+
+  test('the edition-only NVIDIA credential leaves the configured classifier alone', async () => {
+    setEnv('NP_EDITION_NIM_API_KEY', 'fixture-edition-key');
+    const config = await loadConfig(undefined, undefined, 'synthetic-classifier');
+    assert.equal(config.novrpulse.llm.editionNimApiKey, 'fixture-edition-key');
+    assert.equal(config.novrpulse.llm.classifyModel, 'synthetic-classifier');
+  });
+
+  test('edition routing reuses a fallback key only when its endpoint is official NVIDIA NIM', async () => {
+    setEnv('NP_EDITION_NIM_API_KEY', undefined);
+    setEnv('NVIDIA_API_KEY', undefined);
+    setEnv('NP_LLM_BASE_URL', 'https://api.groq.com/openai/v1');
+    setEnv('NP_LLM_API_KEY', 'fixture-groq-key');
+    setEnv('NP_LLM_FALLBACK_API_KEY', 'fixture-fallback-key');
+
+    setEnv('NP_LLM_FALLBACK_BASE_URL', 'https://integrate.api.nvidia.com.example.org/v1');
+    const wrongProvider = await loadConfig(undefined, undefined);
+    assert.equal(wrongProvider.novrpulse.llm.editionNimApiKey, '');
+
+    setEnv('NP_LLM_FALLBACK_BASE_URL', 'https://integrate.api.nvidia.com/v1/');
+    const nim = await loadConfig(undefined, undefined);
+    assert.equal(nim.novrpulse.llm.editionNimApiKey, 'fixture-fallback-key');
+    assert.equal(nim.novrpulse.llm.apiKey, 'fixture-groq-key');
+    assert.equal(nim.novrpulse.llm.classifyModel, DEFAULT_CLASSIFY_MODEL);
   });
 });
