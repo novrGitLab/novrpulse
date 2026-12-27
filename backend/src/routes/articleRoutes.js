@@ -19,6 +19,10 @@ import { rejectedStories, restoreStory } from '../services/rejectedStories.js';
 const router = Router();
 const queueQuery = Joi.object({ after: Joi.string().uuid(), search: Joi.string().trim().max(120) });
 const intakeQuery = queueQuery.keys({ fastLane: Joi.string().valid('priority', 'unclear') });
+const articleQuery = queueQuery.keys({
+  status: Joi.string().valid('review', 'draft', 'published'),
+  region: Joi.string().valid('NG', 'AF', 'GLOBAL'),
+});
 function admin(req, res, next) {
   return next(req.user.role === 'ADMIN' ? undefined : Forbidden('Administrator access required.'));
 }
@@ -40,7 +44,12 @@ const limited = rateLimit({
 router.param('id', (req, res, next, id) =>
   next(uuid.validate(id).error ? BadRequest('Invalid story ID.') : undefined),
 );
-router.get('/', readQueue(articleQueue));
+router.get('/', asyncHandler(async (req, res) => {
+  const { value, error } = articleQuery.validate(req.query);
+  if (error) throw BadRequest('Invalid review filter, search or page.');
+  const { after, search, status, region } = value;
+  res.json(await articleQueue(after, search, { status, region }));
+}));
 router.get('/incoming', readQueue(articleIntakeQueue, intakeQuery));
 router.post(
   '/incoming/:id/breaking-suggestion',

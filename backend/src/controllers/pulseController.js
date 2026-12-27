@@ -618,7 +618,7 @@ export async function collectClassificationSummary(req) {
   const classifyRunner = req._classifyEvents ?? classifyEvents;
   let result;
   try {
-    result = await classifyRunner();
+    result = await classifyRunner({ cyberCandidatesOnly: true });
   } catch (err) {
     logger.warn({ message: err?.message }, 'post-collection classification failed (collection unaffected)');
     return { classification: failedClassificationSummary(), classified: undefined };

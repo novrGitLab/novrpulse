@@ -2,7 +2,7 @@
 import { use, useEffect, useState } from 'react';
 import { StoryPhotos, type StoryPhoto } from '@/components/ui/StoryPhotos';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '@/lib/api';
 import { Button, Input, PageHeader } from '@/components/ui';
 import { EditionChoice } from '@/components/ui/EditionChoice';
@@ -29,6 +29,7 @@ type Review = {
 export default function StoryEditor({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user } = useAuth();
+  const cache = useQueryClient();
   const path = '/articles/' + encodeURIComponent(id);
   const { data, isPending, isError, isFetching, refetch } = useQuery<Review>({
     queryKey: ['review-record', id],
@@ -70,6 +71,7 @@ export default function StoryEditor({ params }: { params: Promise<{ id: string }
       setVersion(result.version);
       setWarnings(Array.isArray(result?.warnings) ? result.warnings : []);
       await refetch();
+      if (action !== 'photos') void cache.invalidateQueries({ queryKey: ['article-queue'] });
       setMessage(
         action === 'publish'
           ? 'Published to the public edition.'

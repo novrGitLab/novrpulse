@@ -253,23 +253,6 @@ function CyberTierChips({value,onSelect}) {
   return <FilterTabs options={CYBER_TIER_CHIPS} value={value} onChange={onSelect} label="News region"/>;
 }
 
-// ── Threat-intel chip — the AI `isThreatIntel` filter (backend `isThreatIntel`) ─
-// A second toggle alongside the cyber chip; composes with region + search.
-function ThreatIntelChip({ active, onToggle }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={active}
-      onClick={() => onToggle(!active)}
-      title="Threat intelligence about actors, campaigns and malware"
-      className="btn-secondary rounded-full px-2.5 text-[11px] font-semibold uppercase tracking-[0.04em]"
-    >
-      Threat intel
-    </button>
-  );
-}
-
 // ── Write overlay: pillar chips (story mode = eligible only; free mode = all) ─
 function PillarChips({ value, onSelect, enabledIds }) {
   const enabled = new Set(enabledIds);
@@ -611,7 +594,6 @@ export default function PulseToday() {
   const [query, setQuery] = useState('');
   const [page,setPage]=useState(1);
   const [cyberTier, setCyberTier] = useState('all');
-  const [threatIntelOnly, setThreatIntelOnly] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   // Whether the preview modal is in Publish mode (footer with send choices).
@@ -630,14 +612,11 @@ export default function PulseToday() {
   const [itemWarnings, setItemWarnings] = useState({});
 
   const cyberRegionParam = CYBER_TIER_CHIPS.find((c) => c.key === cyberTier)?.param;
-  // The threat-intel chip is the AI `isThreatIntel` flag filter. OFF → undefined,
-  // so the param is omitted entirely (the api client drops undefined).
-  const threatIntelParam = threatIntelOnly ? true : undefined;
 
   // Today's wire events. The API has no date param, so fetch a wide page and
   // filter to the Lagos day client-side (as the old Inbox did).
   const { data: eventsData, isLoading: eventsLoading, isError: eventsError, error: eventsErr, refetch: refetchEvents, isFetching } =
-    usePulseEvents({ page,pageSize: 25, since: new Date(dayKey+"T00:00:00+01:00").toISOString(), q:query.trim()||undefined, isCybersecurity: true, cyberRegion: cyberRegionParam, isThreatIntel: threatIntelParam });
+    usePulseEvents({ page,pageSize: 25, since: new Date(dayKey+"T00:00:00+01:00").toISOString(), q:query.trim()||undefined, isCybersecurity: true, cyberRegion: cyberRegionParam });
   const events = useMemo(() => eventsData?.items ?? [], [eventsData]);
 
   const dayEvents = useMemo(
@@ -977,7 +956,6 @@ export default function PulseToday() {
             </h2>
             <div className="flex flex-wrap items-center gap-3">
               <CyberTierChips value={cyberTier} onSelect={value=>{setPage(1);setCyberTier(value);}} />
-              <ThreatIntelChip active={threatIntelOnly} onToggle={value=>{setPage(1);setThreatIntelOnly(value);}} />
               <Input
                 type="search"
                 value={query}
@@ -1002,7 +980,7 @@ export default function PulseToday() {
               </Button>
             </div>
           ) : filteredEvents.length === 0 ? (
-            query.trim() || cyberTier !== 'all' || threatIntelOnly ? (
+            query.trim() || cyberTier !== 'all' ? (
               <EmptyState
                 title="No stories match these filters"
                 description="Clear your search or change the filters to see more of today’s stories."
@@ -1011,7 +989,7 @@ export default function PulseToday() {
               <EmptyState
                 title="No cybersecurity stories in today’s wire yet"
                 description="The wire shows stories flagged as cybersecurity and published today in Lagos time."
-                action={<Link className="text-sm text-highlight underline" href="/articles">Review incoming stories</Link>}
+                action={<Link className="text-sm text-highlight underline" href="/articles">Open Article Review</Link>}
               />
             )
           ) : (

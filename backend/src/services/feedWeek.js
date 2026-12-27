@@ -17,6 +17,10 @@ function lagosDateOnly(date) {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
 
+export function lagosDayStart(date) {
+  return new Date(lagosDateOnly(date).getTime() - LAGOS_OFFSET_MS);
+}
+
 // Monday of the week containing `date` (Lagos-local), as a UTC-midnight Date
 // representing that calendar day.
 export function mondayOf(date) {
