@@ -26,6 +26,8 @@ export const CYBER_KEYWORDS = [
   'cyber', 'cybersecurity', 'cyber security', 'infosec', 'firewall', 'endpoint',
   'spyware', 'trojan', 'keylogger', 'encryption', 'dark web', 'identity theft',
   'social engineering', 'password', 'credential', 'credentials', 'cybercrime', 'cyber crime',
+  'security flaw', 'security advisory', 'incident response', 'unauthorized access',
+  'unauthorised access', 'data protection', 'passkey', 'passkeys',
 ];
 
 /** Threat-intelligence indicators (actors, campaigns, tradecraft). */

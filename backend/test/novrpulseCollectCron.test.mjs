@@ -336,8 +336,8 @@ describe('pulse collect: post-collection classification (best effort)', () => {
         await runPulseCollection(
           {
             ...makeReq({ authorization: `Bearer ${SECRET}`, body: {}, calls }),
-            _classifyEvents: async () => {
-              classifyCalls.push(true);
+            _classifyEvents: async (options) => {
+              classifyCalls.push({ options, afterCollection: calls.length === 1 });
               return { classified: 5 };
             },
           },
@@ -347,7 +347,7 @@ describe('pulse collect: post-collection classification (best effort)', () => {
         assert.equal(res.payload.path, 'in-app');
         assert.equal(res.payload.events, 7, 'the collection summary is preserved');
         assert.equal(res.payload.classified, 5, 'the classified count is included');
-        assert.equal(classifyCalls.length, 1);
+        assert.deepEqual(classifyCalls, [{ options: { cyberCandidatesOnly: true }, afterCollection: true }]);
       }),
     );
   });

@@ -8,6 +8,7 @@ import { BadRequest, Conflict, NotFound, TooManyRequests } from '../utils/AppErr
 import { config } from '../config/env.js';
 import { breakingQueueWhere, breakingRuleReason, breakingSuggestionStatus, getBreakingClassifier, suggestBreakingAssessment } from './breakingReview.js';
 import { eligibility, safeUrl } from './publicNews.js';
+import { lagosDayStart } from './feedWeek.js';
 import { getLlm } from './novrpulse/understand/orchestrator.js';
 import { isArrestItem } from './novrpulse/project/templates/f7.js';
 
@@ -213,15 +214,56 @@ const staffRecord = {
   sources,
 };
 
-export async function articleQueue(after, search) {
-  const rows = await prisma.npEvent.findMany({
-    where: { ...eligibility(), ...(search && { title: { contains: search, mode: 'insensitive' } }) },
-    orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
-    take: 21,
-    ...(after && { cursor: { id: after }, skip: 1 }),
-    select: { ...staffFields, articleDraft: true },
-  });
-  return { items: rows.slice(0, 20).map(({ articleDraft, ...row }) => ({ ...row, hasDraft: Boolean(articleDraft) })), next: rows.length > 20 ? rows[19].id : null };
+export async function articleQueue(after, search, { status = 'review', region, now = new Date() } = {}) {
+  const today = {
+    ...eligibility(region),
+    publishedAt: { gte: lagosDayStart(now), lte: now },
+    OR: [
+      { screeningDecision: { in: ['kept', 'STAFF_CYBER'] } },
+      { articleApprovedAt: { not: null } },
+      { articleDraft: { not: Prisma.DbNull } },
+    ],
+  };
+  const where = {
+    AND: [
+      today,
+      status === 'published' ? { articleApprovedAt: { not: null } } : {
+        articleApprovedAt: null,
+        articleDraft: status === 'draft' ? { not: Prisma.DbNull } : { equals: Prisma.DbNull },
+      },
+    ],
+    ...(search && { title: { contains: search, mode: 'insensitive' } }),
+  };
+  const [rows, total] = await Promise.all([
+    prisma.npEvent.findMany({
+      where,
+      orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
+      take: 21,
+      ...(after && { cursor: { id: after }, skip: 1 }),
+      select: {
+        ...staffFields, articleDraft: true, summary: true,
+        sources: {
+          orderBy: { extractedAt: 'asc' }, take: 1,
+          select: { rawDocument: { select: { url: true, sourceSummary: true, publisherName: true, source: { select: { name: true } } } } },
+        },
+      },
+    }),
+    prisma.npEvent.count({ where: today }),
+  ]);
+  return {
+    total,
+    items: rows.slice(0, 20).map(({ articleDraft, sources: provenance, summary, ...row }) => {
+      const raw = provenance[0]?.rawDocument;
+      return {
+        ...row,
+        hasDraft: Boolean(articleDraft),
+        source: raw?.publisherName || raw?.source?.name || null,
+        sourceUrl: safeUrl(raw?.url),
+        summary: (summary || raw?.sourceSummary || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 550),
+      };
+    }),
+    next: rows.length > 20 ? rows[19].id : null,
+  };
 }
 
 const intakeCandidate = () => ({

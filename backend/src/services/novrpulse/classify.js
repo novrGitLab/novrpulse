@@ -199,16 +199,25 @@ export function buildClassifyPrompt(events) {
  * one-off script `classify.mjs --region-backfill`, never by the scheduled run,
  * so the normal selector semantics stay unchanged.
  *
- * @param {{limit?:number, regionBackfill?:boolean}} [opts]
+ * The collection pass selects only the candidates marked by ingestion’s
+ * keyword scan. A provisional cyber flag still needs a screening decision,
+ * including when both legacy flags were filled by keywords.
+ *
+ * @param {{limit?:number, regionBackfill?:boolean, cyberCandidatesOnly?:boolean}} [opts]
  * @returns {Promise<Array<{id:string,title:string,summary:string,bodyExcerpt:string,sourceName:string|null}>>}
  */
-export async function findUnclassified({ limit = CLASSIFY_MAX_EVENTS, regionBackfill = false } = {}) {
+export async function findUnclassified({ limit = CLASSIFY_MAX_EVENTS, regionBackfill = false, cyberCandidatesOnly = false } = {}) {
   const rows = await prisma.npEvent.findMany({
     where: {
       restoredAt: null,
+      ...(cyberCandidatesOnly && {
+        reviewStatus: { not: 'dismissed' },
+        AND: [{ OR: [{ isCybersecurity: true }, { isCybersecurity: null, isThreatIntel: true }] }],
+      }),
       OR: [
         { isCybersecurity: null },
         { isThreatIntel: null },
+        ...(cyberCandidatesOnly ? [{ screeningDecision: null }] : []),
         ...(regionBackfill ? [{ AND: [{ isCybersecurity: true }, { cyberRegion: null }] }] : []),
       ],
     },
@@ -223,7 +232,7 @@ export async function findUnclassified({ limit = CLASSIFY_MAX_EVENTS, regionBack
         take: 1,
         select: {
           rawDocument: {
-            select: { body: true, publisherName: true, source: { select: { name: true } } },
+            select: { body: true, sourceSummary: true, publisherName: true, source: { select: { name: true } } },
           },
         },
       },
@@ -236,7 +245,7 @@ export async function findUnclassified({ limit = CLASSIFY_MAX_EVENTS, regionBack
     return {
       id: e.id,
       title: e.title,
-      summary: String(e.summary ?? '').slice(0, CLASSIFY_SUMMARY_CHARS),
+      summary: String(e.summary || raw?.sourceSummary || '').slice(0, CLASSIFY_SUMMARY_CHARS),
       bodyExcerpt: body.replace(/\s+/g, ' ').trim().slice(0, CLASSIFY_BODY_CHARS),
       sourceName: raw?.publisherName || raw?.source?.name || null,
     };
@@ -385,6 +394,7 @@ export function normalizeClassifications(out) {
  * @param {object} [input]
  * @param {number} [input.batchSize=CLASSIFY_BATCH_SIZE]
  * @param {number} [input.limit=CLASSIFY_MAX_EVENTS]
+ * @param {boolean} [input.cyberCandidatesOnly=false]
  * @param {boolean} [input.regionBackfill=false] also re-select already-cyber
  *   events whose `cyberRegion` is NULL (see `findUnclassified`). Default false.
  * @param {boolean} [input.functionless] accepted for API stability (unused; the
@@ -399,10 +409,10 @@ export function normalizeClassifications(out) {
  *   were not classified use `unresolvedIds`, never `skipped`.
  * @throws {AppError} 503 AI_NOT_CONFIGURED
  */
-export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = CLASSIFY_MAX_EVENTS, regionBackfill = false, llm } = {}) {
+export async function classifyEvents({ batchSize = CLASSIFY_BATCH_SIZE, limit = CLASSIFY_MAX_EVENTS, regionBackfill = false, cyberCandidatesOnly = false, llm } = {}) {
   assertConfigured();
 
-  const events = await findUnclassified({ limit, regionBackfill });
+  const events = await findUnclassified({ limit, regionBackfill, cyberCandidatesOnly });
   if (events.length === 0) {
     return { candidates: 0, classified: 0, batches: 0, skipped: 0, resolvedIds: [], unresolvedIds: [], results: [] };
   }
